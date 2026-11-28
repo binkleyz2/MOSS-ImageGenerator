@@ -23,6 +23,8 @@ body {
 h1 { font-size: 1.35rem; margin: 8px 0 }
 h2 { font-size: 1.02rem; margin: 18px 0 8px }
 h3 { font-size: .95rem; margin: 16px 0 6px; color: var(--muted) }
+h3.with-action { display: flex; align-items: center; justify-content: space-between }
+h3.with-action .link { padding: 0 }
 [hidden] { display: none !important }
 button, select, input, textarea { font: inherit; color: inherit }
 a { color: var(--accent) }

@@ -34,7 +34,7 @@ import moss_platform as P
 import moss_updates as U
 import moss_extras as X
 
-__version__ = "1.9.0"
+__version__ = "1.10.0"
 FROZEN = getattr(sys, "frozen", False)          # True when running as the packaged .exe
 RESOURCES = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))   # bundled icon
 
@@ -721,6 +721,8 @@ class Studio:
                 X.start_remote(self)
             except OSError as e:
                 self.status.configure(text=f"Phone access couldn't start: {e}")
+            if self.settings["remote"].get("https"):
+                X.watch_certificate(self)       # picks up a renewed certificate; warns before it runs out
 
     # ---------------- install check ----------------
     @property

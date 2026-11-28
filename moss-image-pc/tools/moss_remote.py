@@ -2,7 +2,9 @@
 tablet on the same network (or over a WireGuard tunnel) can use this computer's graphics card.
 
 Off by default. When turned on it listens either on this computer only (127.0.0.1) or on all network addresses.
-Plain HTTP: use it on a trusted network or through the tunnel, not over the open internet.
+It uses plain HTTP unless the user adds their own certificate (for a domain they own, with a DNS record pointing
+to this computer). Then it serves HTTPS on the same port, and plain HTTP requests from other devices are sent to
+the HTTPS address. Either way it's meant for a home network or a WireGuard tunnel, not the open internet.
 
 This module is only the web server: sign-in, sessions, static files and routing. Everything the phone can see
 or do is in moss_phone.Bridge, which runs it against the open window.
@@ -11,7 +13,12 @@ import hashlib
 import hmac
 import json
 import mimetypes
+import os
+import re
 import secrets
+import socket
+import ssl
+import tempfile
 import threading
 import time
 from http.cookies import SimpleCookie
@@ -37,6 +44,109 @@ def check_password(password, salt, digest):
     return hmac.compare_digest(hash_password(password, salt)[1], digest)
 
 
+# ---------------- certificates (for HTTPS) ----------------
+
+_PEM = re.compile(r"-----BEGIN ([A-Z0-9 ]+)-----\r?\n.*?-----END \1-----", re.S)
+
+
+class CertError(Exception):
+    pass
+
+
+def _blocks(text):
+    return [(m.group(1), m.group(0).replace("\r\n", "\n") + "\n") for m in _PEM.finditer(text)]
+
+
+def tls_context(path):
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(str(path), password=lambda: b"")    # a password-protected key fails instead of prompting
+    return ctx
+
+
+def cert_info(path):
+    """The names, dates and issuer of the first certificate in a file, and how many chain certificates follow."""
+    certs = [b for t, b in _blocks(Path(path).read_text(encoding="ascii", errors="replace")) if t == "CERTIFICATE"]
+    if not certs:
+        raise CertError("That file has no certificate in it.")
+    fd, tmp = tempfile.mkstemp(suffix=".pem")          # the public certificate only
+    try:
+        os.write(fd, certs[0].encode("ascii"))
+        os.close(fd)
+        d = ssl._ssl._test_decode_cert(tmp)
+    finally:
+        os.unlink(tmp)
+
+    def field(name_list, key):
+        return next((v for rdn in name_list for k, v in rdn if k == key), "")
+    names = [v for k, v in d.get("subjectAltName", ()) if k == "DNS"] or [field(d["subject"], "commonName")]
+    return dict(names=names, issuer=field(d["issuer"], "organizationName") or field(d["issuer"], "commonName"),
+                not_before=ssl.cert_time_to_seconds(d["notBefore"]),
+                not_after=ssl.cert_time_to_seconds(d["notAfter"]), chain=len(certs) - 1)
+
+
+def name_covered(name, names):
+    """Whether a certificate for these names (which may be wildcards like *.example.com) is valid for name."""
+    name = name.strip().lower().rstrip(".")
+    for n in (x.lower() for x in names):
+        if n == name:
+            return True
+        if n.startswith("*.") and name.endswith(n[1:]):
+            label = name[:-len(n) + 1]
+            if label and "." not in label:
+                return True
+    return False
+
+
+def import_certificate(dest, paths):
+    """Check a certificate (ideally with its chain) and its private key, from one file or several (certificate,
+    CA bundle, key), and save them together as dest, readable only by this user. Returns cert_info.
+    Raises CertError("need key") when no private key was found, so the caller can ask for one."""
+    text = "\n".join(Path(x).read_text(encoding="ascii", errors="replace") for x in paths)
+    blocks = _blocks(text)
+    certs = [b for t, b in blocks if t == "CERTIFICATE"]
+    keys = [(t, b) for t, b in blocks if t.endswith("PRIVATE KEY")]
+    if not certs:
+        raise CertError("That file has no certificate in it. Choose the certificate file (.crt, .pem or .cer, "
+                        "in text form).")
+    if not keys:
+        raise CertError("need key")
+    if any("ENCRYPTED" in t for t, _ in keys):
+        raise CertError("That private key is protected with a password. Save a copy without the password and "
+                        "choose that (for example: openssl pkey -in key.pem -out plain-key.pem).")
+    if len(keys) > 1:
+        raise CertError("That holds more than one private key. Choose a file with just the one for this "
+                        "certificate.")
+    dest = Path(dest)
+    tmp = dest.with_name(dest.name + ".new")
+    last = None
+    try:
+        for i in range(len(certs)):              # the server's own certificate must come first; find which it is
+            order = [certs[i]] + certs[:i] + certs[i + 1:]
+            tmp.write_text(keys[0][1] + "".join(order), encoding="ascii", newline="\n")
+            if os.name != "nt":
+                tmp.chmod(0o600)
+            try:
+                tls_context(tmp)
+                break
+            except ssl.SSLError as e:
+                last = e
+        else:
+            raise CertError("The private key doesn't belong to that certificate." if last and
+                            "MISMATCH" in str(last).upper() else f"That certificate and key can't be used: {last}")
+        info = cert_info(tmp)
+        now = time.time()
+        if info["not_after"] < now:
+            raise CertError("That certificate ran out on " +
+                            time.strftime("%d %B %Y", time.localtime(info["not_after"])) + ".")
+        if info["not_before"] > now + 86400:
+            raise CertError("That certificate isn't valid yet.")
+        os.replace(tmp, dest)
+        return info
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def _hash_token(token):
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
@@ -54,9 +164,40 @@ LOGIN = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <button class="primary wide">Sign in</button></form><p class="error">{msg}</p></main></body></html>"""
 
 
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+    moss = None
+
+    def finish_request(self, request, client_address):
+        ctx = self.moss.ssl_ctx if self.moss else None
+        if ctx is None:
+            return super().finish_request(request, client_address)
+        # HTTPS and plain HTTP share the port: a TLS connection starts with a handshake record (byte 0x16).
+        # This runs in the connection's own thread, so a slow phone doesn't hold up anyone else.
+        try:
+            request.settimeout(20)
+            if request.recv(1, socket.MSG_PEEK) == b"\x16":
+                request = ctx.wrap_socket(request, server_side=True)
+            request.settimeout(None)
+        except OSError:                          # includes ssl.SSLError: a failed handshake or a closed connection
+            return
+        try:
+            self.RequestHandlerClass(request, client_address, self)
+        finally:
+            if isinstance(request, ssl.SSLSocket):
+                try:
+                    request.close()
+                except OSError:
+                    pass
+
+
 class RemoteServer:
-    def __init__(self, bridge, host, port, salt, digest, web_dir, sessions_file=None):
+    def __init__(self, bridge, host, port, salt, digest, web_dir, sessions_file=None, tls=None):
+        """tls: None for plain HTTP, or {"path": a combined key and certificate file, "name": the address phones
+        use, which the certificate covers}."""
         self.bridge, self.host, self.port = bridge, host, port
+        self.tls = tls
+        self.ssl_ctx = None
         self.salt, self.digest = salt, digest
         self.web_dir = Path(web_dir)
         self.sessions_file = Path(sessions_file) if sessions_file else None
@@ -67,9 +208,15 @@ class RemoteServer:
 
     def start(self):
         handler = type("Handler", (_Handler,), {"server_app": self})
-        self.httpd = ThreadingHTTPServer((self.host, self.port), handler)
-        self.httpd.daemon_threads = True
+        self.ssl_ctx = tls_context(self.tls["path"]) if self.tls else None
+        self.httpd = _Server((self.host, self.port), handler)
+        self.httpd.moss = self
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def reload_certificate(self):
+        """Use a renewed certificate for new connections, without stopping."""
+        if self.tls:
+            self.ssl_ctx = tls_context(self.tls["path"])
 
     def stop(self):
         if self.httpd:
@@ -168,6 +315,26 @@ class _Handler(BaseHTTPRequestHandler):
     def _json(self, code, obj):
         self._send(code, json.dumps(obj), "application/json")
 
+    def _secure(self):
+        return isinstance(self.connection, ssl.SSLSocket)
+
+    def _send_to_https(self):
+        """With HTTPS on, send other devices' plain HTTP requests to the HTTPS address (this computer itself may
+        still use http://127.0.0.1, for testing)."""
+        app = self.server_app
+        if not app.ssl_ctx or self._secure() or self.client_address[0] in ("127.0.0.1", "::1"):
+            return False
+        port = self.server.server_address[1]
+        where = f"https://{app.tls['name']}" + ("" if port == 443 else f":{port}") + self.path
+        self.close_connection = True
+        self._send(302 if self.command in ("GET", "HEAD") else 307, "", headers={"Location": where,
+                                                                                 "Connection": "close"})
+        return True
+
+    def _cookie(self, value, max_age):
+        return (f"moss_session={value}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}" +
+                ("; Secure" if self._secure() else ""))
+
     def _token(self):
         cookie = SimpleCookie(self.headers.get("Cookie", ""))
         return cookie["moss_session"].value if "moss_session" in cookie else None
@@ -210,6 +377,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         try:
+            if self._send_to_https():
+                return
             self._get()
         except ApiError as e:
             self._json(e.code, dict(message=str(e), **e.extra))
@@ -260,6 +429,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
+            if self._send_to_https():
+                return
             self._post()
         except ApiError as e:
             self._json(e.code, dict(message=str(e), **e.extra))
@@ -285,13 +456,12 @@ class _Handler(BaseHTTPRequestHandler):
                 time.sleep(1)
                 return self._send(401, LOGIN.format(msg="Wrong password."))
             token, _ = app.new_session()
-            return self._send(303, "", headers={"Location": "/", "Set-Cookie":
-                              f"moss_session={token}; HttpOnly; SameSite=Strict; Path=/; "
-                              f"Max-Age={SESSION_DAYS * 86400}"})
+            return self._send(303, "", headers={"Location": "/",
+                                                "Set-Cookie": self._cookie(token, SESSION_DAYS * 86400)})
         if url.path == "/logout":
             self._body(10_000)
             app.end_session(self._token())
-            return self._send(303, "", headers={"Location": "/", "Set-Cookie": "moss_session=; Max-Age=0; Path=/"})
+            return self._send(303, "", headers={"Location": "/", "Set-Cookie": self._cookie("", 0)})
         sess = app.session(self._token())
         if not sess:
             self._body(MAX_UPLOAD)

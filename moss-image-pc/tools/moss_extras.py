@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image, ImageDraw, ImageTk
 
@@ -1228,6 +1228,17 @@ def edit_this(app, path):
 
 # ---------------- phone access ----------------
 
+def route_address():
+    """The address this computer uses on its network (the one a DNS record for phones should point to)."""
+    import socket
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))      # a documentation-only address: nothing is sent
+            return s.getsockname()[0]
+    except OSError:
+        return None
+
+
 def local_addresses():
     import socket
     found = set()
@@ -1236,17 +1247,91 @@ def local_addresses():
             found.add(info[4][0])
     except OSError:
         pass
-    try:                                    # the address used to reach the network (works when the above doesn't)
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(("192.0.2.1", 9))      # a documentation-only address: nothing is sent
-            found.add(s.getsockname()[0])
-    except OSError:
-        pass
+    if route_address():                     # works when the above doesn't
+        found.add(route_address())
     return sorted(a for a in found if not a.startswith(("127.", "169.254.")))
 
 
 def sessions_file():
     return G().HERE / "phone_sessions.json"
+
+
+def cert_file():
+    """The certificate and key phone access uses for HTTPS: a copy, kept where only this user can read it."""
+    return P.private_dir() / "phone-certificate.pem"
+
+
+def _stamps(paths):
+    return [Path(x).stat().st_mtime for x in paths]
+
+
+def _date(t):
+    return time.strftime("%d %B %Y", time.localtime(t)).lstrip("0")
+
+
+def refresh_certificate(app):
+    """If the certificate file(s) chosen in the Phone access window have changed (a renewal saved over them),
+    use the new ones. Returns a message for the status line, or None."""
+    import moss_remote as R
+    cfg = app.settings.get("remote", {})
+    sources = cfg.get("cert_sources") or []
+    if not cfg.get("https") or not sources:
+        return None
+    try:
+        stamps = _stamps(sources)
+    except OSError:                          # moved or not available: keep using the copy
+        return None
+    if stamps == cfg.get("cert_stamps"):
+        return None
+    cfg["cert_stamps"] = stamps              # whatever happens, don't retry until the files change again
+    app.save_settings()
+    staged = cert_file().with_name("phone-certificate.renewed.pem")
+    try:
+        info = R.import_certificate(staged, sources)
+        if not R.name_covered(cfg.get("https_name", ""), info["names"]):
+            raise R.CertError(f"it isn't for {cfg.get('https_name')}")
+        os.replace(staged, cert_file())
+    except (R.CertError, OSError) as e:
+        staged.unlink(missing_ok=True)
+        return f"Phone access: couldn't use the changed certificate file ({e}); still using the old one."
+    server = getattr(app, "remote_server", None)
+    if server and server.tls:
+        try:
+            server.reload_certificate()
+        except Exception as e:
+            return f"Phone access: couldn't switch to the renewed certificate: {e}"
+    return f"Phone access is using the renewed certificate (valid until {_date(info['not_after'])})."
+
+
+def certificate_warning(app):
+    import moss_remote as R
+    cfg = app.settings.get("remote", {})
+    if not (cfg.get("enabled") and cfg.get("https")) or not cert_file().exists():
+        return None
+    try:
+        days = (R.cert_info(cert_file())["not_after"] - time.time()) / 86400
+    except Exception:
+        return None
+    if days < 0:
+        return "Phone access: the HTTPS certificate has run out. Phones can't connect until you choose a new one."
+    if days < 21:
+        return (f"Phone access: the HTTPS certificate runs out in {int(days)} day{'s' if int(days) != 1 else ''}. "
+                "Save the renewed one over the old file, or choose it under More > Phone access.")
+    return None
+
+
+def watch_certificate(app):
+    """Every few hours: pick up a renewed certificate, and warn when it's about to run out."""
+    if getattr(app, "watching_certificate", False):
+        return
+    app.watching_certificate = True
+
+    def check():
+        for message in (refresh_certificate(app), certificate_warning(app)):
+            if message:
+                app.status.configure(text=message)
+        app.root.after(6 * 3600 * 1000, check)
+    app.root.after(15000, check)
 
 
 def login_args():
@@ -1268,8 +1353,15 @@ def start_remote(app):
         return None
     host = "0.0.0.0" if cfg.get("scope") == "network" else "127.0.0.1"
     port = int(cfg.get("port", 8780))
+    tls = None
+    if cfg.get("https"):
+        refresh_certificate(app)
+        if not cert_file().exists() or not cfg.get("https_name"):
+            raise OSError("HTTPS is on, but there's no certificate or address name. Open More > Phone access.")
+        tls = dict(path=str(cert_file()), name=cfg["https_name"])
     bridge = moss_phone.Bridge(app)
-    server = R.RemoteServer(bridge, host, port, cfg["salt"], cfg["digest"], moss_phone.web_dir(), sessions_file())
+    server = R.RemoteServer(bridge, host, port, cfg["salt"], cfg["digest"], moss_phone.web_dir(), sessions_file(),
+                            tls=tls)
     server.start()
     app.remote_server = server
     bridge.tick()
@@ -1287,14 +1379,17 @@ def stop_remote(app):
 
 
 def phone_urls(server):
+    port = server.httpd.server_address[1] if server.httpd else server.port
     if server.host == "127.0.0.1":
-        return [f"http://127.0.0.1:{server.port}/"]
-    return [f"http://{a}:{server.port}/" for a in local_addresses()] or [f"http://<this computer's address>:{server.port}/"]
+        return [f"http://127.0.0.1:{port}/"]
+    if server.tls:
+        return [f"https://{server.tls['name']}" + ("" if port == 443 else f":{port}") + "/"]
+    return [f"http://{a}:{port}/" for a in local_addresses()] or [f"http://<this computer's address>:{port}/"]
 
 
 def open_remote(app):
     import moss_remote as R
-    cfg = dict(enabled=False, scope="network", port=8780)
+    cfg = dict(enabled=False, scope="network", port=8780, https=False, https_name="")
     cfg.update(app.settings.get("remote", {}))
     win, f = app.make_window("Phone access")
     ttk.Label(f, text="Use MOSS Image Studio from your phone or tablet: make and edit pictures (including photos "
@@ -1320,15 +1415,134 @@ def open_remote(app):
     ttk.Entry(f, textvariable=pw2, show="*", width=30).grid(row=7, column=0, columnspan=2, sticky="w", pady=(4, 0))
     ttk.Label(f, text="(type it twice; changing it signs out every phone)", style="Hint.TLabel").grid(
         row=7, column=2, sticky="w")
+
+    # ---- HTTPS with the user's own certificate ----
+    https = tk.BooleanVar(value=cfg["https"])
+    ttk.Checkbutton(f, text="Use HTTPS with my own certificate (for a domain I own)", variable=https).grid(
+        row=8, column=0, columnspan=3, sticky="w", pady=(12, 0))
+    ttk.Label(f, text="Certificate").grid(row=9, column=0, sticky="nw", padx=(24, 8), pady=(4, 0))
+    cert_text = ttk.Label(f, text="", wraplength=380, justify="left")
+    cert_text.grid(row=9, column=1, sticky="w", pady=(4, 0))
+    ttk.Label(f, text="Address").grid(row=10, column=0, sticky="w", padx=(24, 8), pady=(4, 0))
+    name = tk.StringVar(value=cfg["https_name"])
+    name_entry = ttk.Entry(f, textvariable=name, width=34)
+    name_entry.grid(row=10, column=1, sticky="w", pady=(4, 0))
+    dns_text = ttk.Label(f, text="", style="Hint.TLabel", wraplength=540, justify="left")
+    dns_text.grid(row=11, column=0, columnspan=3, sticky="w", padx=(24, 0), pady=(2, 0))
+    staged = cert_file().with_name("phone-certificate.chosen.pem")
+    chosen = dict(sources=None, info=None)       # a newly chosen certificate, used once Save is clicked
+    try:
+        current = R.cert_info(cert_file()) if cert_file().exists() else None
+    except Exception:
+        current = None
+
+    def show_cert():
+        info = chosen["info"] or current
+        if not info:
+            cert_text.configure(text="None chosen yet. It needs the certificate, its private key and (if they're "
+                                     "separate) the CA bundle, as text files (.pem, .crt or .key).")
+            return
+        days = (info["not_after"] - time.time()) / 86400
+        when = (f"ran out on {_date(info['not_after'])}" if days < 0 else
+                f"valid until {_date(info['not_after'])} ({int(days)} days left)")
+        cert_text.configure(text=f"{', '.join(info['names'][:3])} from {info['issuer']}, {when}" +
+                            (". Not saved yet." if chosen["info"] else "."))
+
+    def choose_cert():
+        paths = filedialog.askopenfilenames(
+            parent=win, title="Choose the certificate, its private key and CA bundle (one file or several)",
+            filetypes=[("Certificate and key files", "*.pem *.crt *.cer *.key *.txt *.ca-bundle"),
+                       ("All files", "*.*")])
+        if not paths:
+            return
+        paths = list(paths)
+        while True:
+            try:
+                info = R.import_certificate(staged, paths)
+                break
+            except R.CertError as e:
+                if str(e) != "need key":
+                    messagebox.showinfo("Phone access", str(e), parent=win)
+                    return
+                if not messagebox.askokcancel("Phone access", "That has the certificate but not its private key. "
+                                              "Choose the private key file next.", parent=win):
+                    return
+                key = filedialog.askopenfilename(parent=win, title="Choose the private key for this certificate",
+                                                 filetypes=[("Key files", "*.key *.pem *.txt"), ("All files", "*.*")])
+                if not key:
+                    return
+                paths.append(key)
+            except OSError as e:
+                messagebox.showinfo("Phone access", f"Couldn't read that: {e}", parent=win)
+                return
+        if not info["chain"]:
+            messagebox.showwarning("Phone access", "That has only the certificate itself, without your provider's "
+                                   "intermediate (CA bundle) certificates. Many phones, Android ones especially, "
+                                   "will refuse it. Choose again and include the CA bundle file too.", parent=win)
+        chosen.update(sources=[str(Path(x).resolve()) for x in paths], info=info)
+        if not name.get().strip():                # suggest this computer's name, like badger.example.com
+            import socket
+            wild = next((n for n in info["names"] if n.startswith("*.")), None)
+            here = "".join(c for c in socket.gethostname().lower() if c.isalnum() or c == "-") or "moss"
+            name.set(here + wild[1:] if wild else info["names"][0])
+        show_cert()
+        check_dns()
+
+    ttk.Button(f, text="Choose...", command=choose_cert).grid(row=9, column=2, sticky="nw", pady=(4, 0))
+
+    dns_job = dict(n=0)
+
+    def check_dns(*_):
+        """Look up the address name in a thread and say whether it points to this computer."""
+        import socket
+        host = name.get().strip().lower().rstrip(".")
+        here = route_address()
+        if not https.get() or not host:
+            dns_text.configure(text="A name under your domain (like badger.example.com), with a DNS record "
+                                    f"pointing to {here or 'this computer'}." if https.get() else "")
+            return
+        dns_job["n"] += 1
+        job, result = dns_job["n"], []
+
+        def look():
+            try:
+                result.append(sorted({i[4][0] for i in socket.getaddrinfo(host, None, socket.AF_INET)}))
+            except OSError:
+                result.append([])
+        threading.Thread(target=look, daemon=True).start()
+
+        def done():
+            if dns_job["n"] != job or not win.winfo_exists():
+                return
+            if not result:
+                win.after(200, done)
+                return
+            ips, mine = result[0], set(local_addresses())
+            record = (f"Add an A record for {host} pointing to {here}: in your Pi-hole or router's local DNS "
+                      "records (for phones that use it, at home or over WireGuard), or with your domain's DNS "
+                      "provider (in Cloudflare, set it to DNS only, the grey cloud).")
+            if ips and set(ips) & mine:
+                dns_text.configure(text=f"Good: {host} points to {', '.join(ips)}, this computer.")
+            elif ips:
+                dns_text.configure(text=f"{host} points to {', '.join(ips)}, not this computer. " + record)
+            else:
+                dns_text.configure(text=f"{host} isn't in DNS yet. " + record)
+        dns_text.configure(text=f"Looking up {host}...")
+        win.after(200, done)
+
+    name_entry.bind("<FocusOut>", check_dns)
+    name_entry.bind("<Return>", check_dns)
+    https.trace_add("write", lambda *_: check_dns())
+
     at_login = tk.BooleanVar(value=P.starts_at_login())
     ttk.Checkbutton(f, text=f"Start minimized when I sign in to {P.OS_NAME}", variable=at_login).grid(
-        row=8, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        row=12, column=0, columnspan=3, sticky="w", pady=(12, 0))
     ttk.Label(f, text="So phones can use it any time this computer is on, without opening the app first.",
-              style="Hint.TLabel", wraplength=560).grid(row=9, column=0, columnspan=3, sticky="w", padx=(24, 0))
+              style="Hint.TLabel", wraplength=560).grid(row=13, column=0, columnspan=3, sticky="w", padx=(24, 0))
     where = ttk.Label(f, text="", wraplength=580, justify="left")
-    where.grid(row=10, column=0, columnspan=3, sticky="w", pady=(10, 0))
+    where.grid(row=14, column=0, columnspan=3, sticky="w", pady=(10, 0))
     tip = ttk.Label(f, text="", style="Hint.TLabel", wraplength=580, justify="left")
-    tip.grid(row=11, column=0, columnspan=3, sticky="w", pady=(6, 0))
+    tip.grid(row=15, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
     def show_where():
         server = getattr(app, "remote_server", None)
@@ -1336,12 +1550,15 @@ def open_remote(app):
             where.configure(text="Phone access is off.")
             tip.configure(text="")
             return
-        where.configure(text="On. Open this on your phone (and add it to the home screen for an app icon):\n  " +
-                        "\n  ".join(phone_urls(server)))
+        secure = bool(server.tls) and server.host != "127.0.0.1"
+        where.configure(text=f"On{', with HTTPS' if secure else ''}. Open this on your phone (and add it to the "
+                        "home screen for an app icon):\n  " + "\n  ".join(phone_urls(server)))
         tip.configure(text=(
             ("If Windows asks whether to allow network access, allow it on private networks. " if P.IS_WIN else
              "If macOS asks whether to accept incoming network connections, click Allow. ")
             if server.host != "127.0.0.1" else "") +
+            ("Phones that open the old http:// address are sent to this one, but sign in again there (and add it "
+             "to the home screen again). " if secure else "") +
             "Phones can reach this computer only while it's awake: the app keeps it awake while a picture is being "
             f"made, but {P.OS_NAME}'s sleep settings decide the rest of the time.")
 
@@ -1357,11 +1574,15 @@ def open_remote(app):
         except OSError:
             pass
         if getattr(app, "remote_server", None):
-            start_remote(app)
+            try:
+                start_remote(app)
+            except OSError as e:
+                messagebox.showerror("Phone access", f"Couldn't restart: {e}", parent=win)
         messagebox.showinfo("Phone access", "Every phone is signed out. They'll need the password again.", parent=win)
 
     def save():
-        new = dict(cfg, enabled=enabled.get(), scope=scope.get())
+        nonlocal current
+        new = dict(cfg, enabled=enabled.get(), scope=scope.get(), https=https.get())
         try:
             new["port"] = int(port.get())
             if not 1024 <= new["port"] <= 65535:
@@ -1382,12 +1603,45 @@ def open_remote(app):
         if new["enabled"] and not new.get("digest"):
             messagebox.showinfo("Phone access", "Set a password first.", parent=win)
             return
+        host = name.get().strip().lower().rstrip(".")
+        new["https_name"] = host
+        if new["https"]:
+            info = chosen["info"] or current
+            if not info:
+                messagebox.showinfo("Phone access", "Choose the certificate first (or untick HTTPS).", parent=win)
+                return
+            if not host or not R.name_covered(host, info["names"]):
+                messagebox.showinfo("Phone access", f"Type the address phones will use. The certificate is for "
+                                    f"{', '.join(info['names'])}, so it must be one of those (a * stands for one "
+                                    "word, like moss).", parent=win)
+                return
+            if info["not_after"] < time.time():
+                messagebox.showinfo("Phone access", "That certificate has run out. Choose the renewed one.",
+                                    parent=win)
+                return
+        if chosen["info"]:
+            try:
+                os.replace(staged, cert_file())
+            except OSError as e:
+                messagebox.showerror("Phone access", f"Couldn't save the certificate: {e}", parent=win)
+                return
+            new["cert_sources"] = chosen["sources"]
+            try:
+                new["cert_stamps"] = _stamps(chosen["sources"])
+            except OSError:
+                new["cert_stamps"] = None
+            current_info = chosen["info"]
+            chosen.update(sources=None, info=None)
+        else:
+            current_info = current
         if at_login.get() != P.starts_at_login():
             try:
                 P.start_at_login(at_login.get(), login_args())
             except Exception as e:
                 messagebox.showerror("Phone access", f"Couldn't change starting at sign-in: {e}", parent=win)
         app.settings["remote"] = new
+        cfg.clear()
+        cfg.update(new)
         app.save_settings()
         pw1.set("")
         pw2.set("")
@@ -1397,14 +1651,25 @@ def open_remote(app):
             start_remote(app) if new["enabled"] else stop_remote(app)
         except OSError as e:
             messagebox.showerror("Phone access", f"Couldn't start: {e}\n\nIs the port already in use?", parent=win)
+        if new["https"]:
+            watch_certificate(app)
+        current = current_info
+        show_cert()
         show_where()
 
+    def cleanup(event):
+        if event.widget is win:
+            staged.unlink(missing_ok=True)
+    win.bind("<Destroy>", cleanup)
+
     b = ttk.Frame(f)
-    b.grid(row=12, column=0, columnspan=3, sticky="we", pady=(12, 0))
+    b.grid(row=16, column=0, columnspan=3, sticky="we", pady=(12, 0))
     ttk.Button(b, text="Copy address", command=copy_address).pack(side="left")
     ttk.Button(b, text="Sign out all phones", command=sign_out_all).pack(side="left", padx=(6, 0))
     ttk.Button(b, text="Close", command=win.destroy).pack(side="right")
     ttk.Button(b, text="Save", command=save).pack(side="right", padx=(0, 6))
+    show_cert()
+    check_dns()
     show_where()
 
 

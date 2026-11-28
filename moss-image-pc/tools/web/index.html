@@ -187,6 +187,7 @@
     <div class="v-body">
       <div class="v-actions">
         <a class="btn" id="v-download">Download</a>
+        <button type="button" class="btn" id="v-share" hidden>Save or share</button>
         <button type="button" class="btn" id="v-reuse">Use prompt</button>
         <button type="button" class="btn" id="v-variations">4 variations</button>
         <button type="button" class="btn" id="v-edit">Edit this</button>
@@ -196,7 +197,7 @@
         <button type="button" class="btn" id="v-wallpaper">Set as wallpaper</button>
         <button type="button" class="btn danger" id="v-delete">Delete</button>
       </div>
-      <h3>Prompt</h3>
+      <h3 class="with-action">Prompt <button type="button" class="link" id="v-copy" hidden>Copy</button></h3>
       <p class="v-prompt" id="v-prompt"></p>
       <dl class="facts" id="v-facts"></dl>
     </div>

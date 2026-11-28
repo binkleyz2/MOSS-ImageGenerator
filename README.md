@@ -259,6 +259,19 @@ Phones use the PC only while MOSS Image Studio is open there; minimizing it is f
 
 Pictures from a phone go through the same queue as the window's, with the same models, settings and file details. Nano Banana asks on the phone before each paid request. Photos sent from a phone are kept in `outputs\uploads`.
 
+**HTTPS (optional, new in 1.10).** If you own a domain and have a certificate for it (a wildcard like `*.example.com` is easiest), phone access can use HTTPS. Your password and pictures are then encrypted on the network, the phone shows no "Not secure" warning, and the phone app gets these extras:
+- **Save or share** in a picture's view, which opens the phone's share sheet (so **Save Image** puts it straight into Photos);
+- Android installs it as a proper app.
+
+To set it up:
+
+1. Give the PC a name under your domain, like `badger.example.com`, with a DNS **A record** pointing to the PC's home address (the Phone access window shows it). Put the record in your Pi-hole's or router's local DNS (it then works for every phone that uses it, at home or over WireGuard), or with your domain's DNS provider (in Cloudflare, set it to **DNS only**, the grey cloud).
+2. In **More ▾ > Phone access**, tick **Use HTTPS with my own certificate** and click **Choose...**. Pick the certificate, its private key and the CA bundle, either as one combined file or as several files selected together (text `.pem`, `.crt` or `.key` files; a key protected with a password isn't supported). The app checks that they match and copies them to `%APPDATA%\MOSS Image Studio`, readable only by you.
+3. Type the name in **Address** (the window says whether it points to this PC), and click **Save**.
+4. Open `https://<name>:<port>/` on the phone and sign in again. Phones that open the old `http://` address are sent to the new one. Add it to the home screen again if you had the old one there.
+
+When you renew the certificate, save the new files over the old ones, and the app switches to them within a few hours without a restart. Or choose them again in the Phone access window. It warns three weeks before the certificate runs out.
+
 **To check for updates**, click **More ▾ > Check for updates...**. The first check reads every model file once (about half a minute); later checks take a second. Tick what to install, then click **Install selected**. Updating the app itself uses the GitHub CLI (`gh`), signed in, because the project is private; the new `.exe` replaces the old one and the app offers to restart.
 
 **To change one detail**, there are two ways:
@@ -323,7 +336,9 @@ It makes one small picture through the app and writes `selftest-result.json`.
   - the phone is on the same network or connected through WireGuard;
   - Windows Firewall allows the app on private networks.
 
-  The page uses plain HTTP, so only use it on networks you trust or through the tunnel.
+  Without a certificate the page uses plain HTTP, so only use it on networks you trust or through the tunnel (or set up HTTPS, above).
+- **With HTTPS on, the phone says the site can't be reached.** The phone can't look up the name. Check that the DNS record exists where that phone looks (a Pi-hole record only helps phones that use the Pi-hole). Plain HTTP on the PC's address still redirects there, so it doesn't help. Untick HTTPS if you need the old address back.
+- **The phone warns that the certificate isn't valid.** The address must be covered by the certificate (a `*.example.com` certificate covers `badger.example.com` but not `a.badger.example.com`), and the certificate must not have run out. Include the CA bundle when choosing it, since many Android phones need it.
 - **A photo from an iPhone won't open.** The phone app converts photos itself, so this is rare. If it happens, set **Settings > Camera > Formats** to *Most Compatible*, or send a screenshot of the photo.
 - **The phone says the computer is busy.** A picture, upscale or word fix is using the graphics card. Pictures you ask for meanwhile wait in the queue and start by themselves. Prompt tools can use the Gemini cloud option instead.
 - **The words come out misspelled.** If the text check still can't get them right in 3 tries and 2 redraws of the wrong words, it keeps the closest one and tells you what it read. **Fix words...** can try again. Try Qwen Image, shorten the quoted text, or make it at Standard size. The check needs the Qwen3-VL files that come with Qwen Image; without them it uses Qwen 3.5, which is less exact.
@@ -348,7 +363,7 @@ It makes one small picture through the app and writes `selftest-result.json`.
 | `moss-image-pc/tools/moss_wallpaper_mac.py` | The same for macOS desktop pictures (AppKit) |
 | `moss-image-pc/tools/moss_platform.py` | What differs between Windows and macOS: screens, memory, keys, files, schedules |
 | `moss-image-pc/tools/mac_setup.py`, `download_models.py` | Mac engines, app and self-check; model downloads |
-| `moss-image-pc/tools/moss_remote.py` | The phone web server: sign-in, sessions, files and the JSON API's routes |
+| `moss-image-pc/tools/moss_remote.py` | The phone web server: sign-in, sessions, HTTPS certificates, files and the JSON API's routes |
 | `moss-image-pc/tools/moss_phone.py` | Everything the phone app can see and do, run against the open window |
 | `moss-image-pc/tools/web/` | The phone app itself (HTML, CSS, JavaScript and home-screen icons) |
 | `moss-image-pc/tools/moss_cloud.py` | Nano Banana: Google Gemini API requests and the encrypted API key |

@@ -193,6 +193,13 @@ def check(all_models=False):
         note(f"Phone access web server: {'ok' if codes == [200, 200] else codes}")
         if codes != [200, 200]:
             problem("the phone access web server didn't answer")
+        import ssl
+        folder = P.private_dir()                  # where an HTTPS certificate would be kept
+        note(f"Phone access HTTPS: {ssl.OPENSSL_VERSION}; certificate reader "
+             f"{'ok' if hasattr(ssl._ssl, '_test_decode_cert') else 'MISSING'}; private folder {folder} "
+             f"(mode {oct(folder.stat().st_mode & 0o777)})")
+        if not hasattr(ssl._ssl, "_test_decode_cert"):
+            problem("this Python can't read certificates, so HTTPS for phone access won't work")
     except Exception as e:
         problem(f"phone access web server: {e}")
 

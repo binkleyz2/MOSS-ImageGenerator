@@ -28,6 +28,20 @@ def exe(name):
     return name + EXE
 
 
+def private_dir():
+    """A folder only this user can read, outside the app's folder (so nothing in it ends up in git or a shared
+    copy): %APPDATA%/MOSS Image Studio on Windows, ~/Library/Application Support/MOSS Image Studio on macOS."""
+    if IS_WIN:
+        base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    else:
+        base = Path.home() / "Library" / "Application Support"
+    folder = base / "MOSS Image Studio"
+    folder.mkdir(parents=True, exist_ok=True)
+    if not IS_WIN:
+        folder.chmod(0o700)
+    return folder
+
+
 def open_path(path):
     if path and Path(path).exists():
         if IS_WIN:

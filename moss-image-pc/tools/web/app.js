@@ -556,6 +556,16 @@ function galleryTap(i) {
 }
 
 // ---------------- viewer ----------------
+// Over HTTPS (a secure page) phones can share files, which puts "Save Image" / "Save to Photos" one tap away.
+// That isn't allowed on a plain http:// page, so the button only appears over HTTPS.
+const SHARE_FILES = (() => {
+  try {
+    return !!(window.isSecureContext && navigator.canShare &&
+      navigator.canShare({ files: [new File([''], 'x.png', { type: 'image/png' })] }));
+  } catch (e) { return false; }
+})();
+const SHARE_PREFETCH_MAX = 50e6;   // bigger files are fetched when tapped instead of ahead of time
+
 function openViewer(names, i) {
   S.viewer.names = names; S.viewer.i = Math.max(0, i);
   $('viewer').hidden = false; document.body.style.overflow = 'hidden';
@@ -571,6 +581,9 @@ async function showPicture() {
   $('v-img').src = picUrl('view', name);
   $('v-download').href = picUrl('pic', name) + '?download=1';
   $('v-download').setAttribute('download', name.split('/').pop());
+  v.file = null;
+  $('v-share').hidden = !SHARE_FILES; $('v-share').disabled = SHARE_FILES;
+  $('v-copy').hidden = true;
   $('v-prompt').textContent = '';
   $('v-facts').textContent = '';
   $('v-scroll').scrollTop = 0;
@@ -590,10 +603,58 @@ async function showPicture() {
     $('v-describe').hidden = !(o.describers && o.describers.length);
     $('v-variations').hidden = !info.prompt;
     $('v-reuse').hidden = !info.prompt;
+    $('v-copy').hidden = !info.prompt;
+    // a share has to start straight from the tap, so fetch the picture now, while it's being looked at
+    if (SHARE_FILES) {
+      if (info.bytes <= SHARE_PREFETCH_MAX) loadShareFile(name).catch(() => { if (v.names[v.i] === name) $('v-share').hidden = true; });
+      else $('v-share').disabled = false;
+    }
   } catch (e) { toast(e.message, true); }
 }
 
+async function copyText(text) {
+  try {                                       // the modern way (HTTPS, or this computer)
+    if (window.isSecureContext && navigator.clipboard) { await navigator.clipboard.writeText(text); return true; }
+  } catch (e) { /* not allowed here: try the older way */ }
+  const t = el('textarea', { readonly: '' });
+  t.value = text; t.style.position = 'fixed'; t.style.opacity = '0'; t.style.top = '0';
+  document.body.append(t); t.focus(); t.setSelectionRange(0, text.length);
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+  t.remove();
+  return ok;
+}
+
+async function loadShareFile(name) {
+  const r = await fetch(picUrl('pic', name), { credentials: 'same-origin' });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const blob = await r.blob();
+  if (S.viewer.names[S.viewer.i] !== name) return null;
+  S.viewer.file = new File([blob], name.split('/').pop(), { type: blob.type || 'image/png' });
+  $('v-share').disabled = false;
+  return S.viewer.file;
+}
+
+async function sharePicture() {
+  const name = S.viewer.names[S.viewer.i];
+  try {
+    const file = S.viewer.file || await loadShareFile(name);
+    if (!file) return;
+    await navigator.share({ files: [file] });
+  } catch (e) {
+    if (e.name === 'AbortError') return;     // closed the share sheet
+    toast(e.name === 'NotAllowedError' ? 'The picture is ready now: tap Save or share again.' :
+      'Couldn\'t share it: ' + e.message + '. Download still works.', true, 6000);
+  }
+}
+
 function setupViewer() {
+  $('v-share').onclick = sharePicture;
+  $('v-copy').onclick = async () => {
+    const info = S.viewer.info; if (!info || !info.prompt) return;
+    if (await copyText(info.prompt)) toast('Prompt copied.');
+    else toast('Couldn\'t copy it. Press and hold the prompt to select it instead.', true);
+  };
   $('v-close').onclick = closeViewer;
   $('v-prev').onclick = () => { if (S.viewer.i > 0) { S.viewer.i--; showPicture(); } };
   $('v-next').onclick = () => { if (S.viewer.i < S.viewer.names.length - 1) { S.viewer.i++; showPicture(); } };
@@ -827,7 +888,9 @@ function renderFacts() {
   const o = S.opts, st = S.state; if (!o) return;
   const f = $('pc-facts'); f.textContent = '';
   const facts = [['Name', o.pc.name], ['System', o.pc.os], ['App', 'MOSS Image Studio ' + o.pc.version],
-    ['Screens', o.pc.screens.map((s) => `${s.name} ${s.w} x ${s.h}`).join(', ') || 'none found']];
+    ['Screens', o.pc.screens.map((s) => `${s.name} ${s.w} x ${s.h}`).join(', ') || 'none found'],
+    ['Connection', location.protocol === 'https:' ? 'encrypted (HTTPS)' :
+      ['127.0.0.1', 'localhost'].includes(location.hostname) ? 'this computer' : 'not encrypted (plain HTTP)']];
   if (st) facts.push(['Now', st.busy ? (st.status || 'working') : (st.queue.length ? `${st.queue.length} waiting` : 'ready')]);
   for (const [k, v] of facts) f.append(el('dt', {}, k), el('dd', {}, v));
 }
