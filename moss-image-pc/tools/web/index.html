@@ -54,6 +54,17 @@
       picture is redrawn; paint an area to change only that part and keep the rest exactly.</p>
   </div>
 
+  <details class="more" id="refs-card">
+    <summary>Reference pictures <span id="refs-count"></span></summary>
+    <p class="hint" id="refs-note"></p>
+    <div class="refs-strip" id="refs-strip"></div>
+    <div class="refs-actions">
+      <label class="btn" for="ref-file">Photos from phone</label>
+      <input type="file" id="ref-file" accept="image/*" multiple hidden>
+      <button type="button" class="btn" id="ref-gallery">From the gallery</button>
+    </div>
+  </details>
+
   <label class="field">
     <span id="prompt-label">What do you want to see?</span>
     <textarea id="prompt" rows="5" placeholder="A cozy cabin in a snowy forest at dusk, warm light in the windows"></textarea>
@@ -191,6 +202,7 @@
         <button type="button" class="btn" id="v-reuse">Use prompt</button>
         <button type="button" class="btn" id="v-variations">4 variations</button>
         <button type="button" class="btn" id="v-edit">Edit this</button>
+        <button type="button" class="btn" id="v-ref">Use as reference</button>
         <button type="button" class="btn" id="v-upscale">Bigger copy</button>
         <button type="button" class="btn" id="v-fix">Fix words</button>
         <button type="button" class="btn" id="v-describe">Prompt from it</button>

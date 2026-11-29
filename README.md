@@ -25,6 +25,7 @@ MOSS Image Studio is a desktop app for the open [MOSS-Image](https://github.com/
 
   \*Qwen edits normal pictures well, in about 50 s at 1 MP. Very dark pictures can come out over-brightened, so use MOSS or FLUX for those.
 - **Edit a picture by instruction.** Choose **Edit a picture**, pick any PNG or JPEG, and describe the change, e.g. *"Change only the orange cat to a black cat. Keep everything else unchanged."* The rest of the picture stays as it was.
+- **Reference pictures (new in 1.11).** Add photos of people, things, places or a style, then describe the picture to make from them, e.g. *"the woman from picture 1 riding the bicycle from picture 2 down the street from picture 3"*. Works with FLUX.2 Klein, FLUX.3 Klein, Qwen Image and Nano Banana, in new pictures and edits.
 - **Set as wallpaper.** Put a picture on your desktop: one slice per monitor, spanned across all of them, the same picture everywhere, or one screen only. **Put my previous wallpaper back** undoes it.
 - **Wallpaper of the day.** Optionally makes a fresh wallpaper every morning from your prompts, varied by the prompt enhancer, and sets it. It's off until you turn it on.
 - **AI upscaling.** Real-ESRGAN makes screen panoramas sharp instead of soft when they're enlarged to full resolution. **Upscale** also makes a 2x or 4x copy of any picture.
@@ -200,6 +201,22 @@ The Mac version runs the same app with Apple Silicon builds of the same engines 
 
 The first time, the local describer offers to download llama.cpp (about 360 MB) from its official releases. It reuses the Qwen 3.5 vision files from the MOSS editing add-on, or Qwen Image's Qwen3-VL files.
 
+**To make a picture from reference pictures** (a person, a thing, a place, a style):
+1. Click **Add ▾** next to **Reference pictures** and choose the photos, or **The picture shown**. Big camera photos are fine: the model gets a smaller copy, turned the right way up.
+2. Describe the new picture and call them **picture 1**, **picture 2** and so on, in the order shown. Click a thumbnail to show it, move it or remove it.
+3. Choose the shape and size as usual, and click **Make picture**.
+
+Each model takes a different number of pictures at once:
+
+| Model | Pictures at once | Time with 3 (1 MP) |
+| --- | --- | --- |
+| FLUX.2 Klein 4B | 5 | about 15 s |
+| FLUX.3 Image Klein | 5 | about 1 min |
+| Qwen Image 2.1 | 3 | about 5 min (one picture: about 1 min) |
+| Nano Banana 2.1 | 6 | usually 10-40 s |
+
+MOSS and Z-Image Turbo can't use reference pictures (MOSS only pastes them together). **FLUX.2 Klein** is the quick one to try ideas with. Reference pictures also work in **Edit a picture**: the picture being edited is picture 1, so the references start at picture 2 (*"put the hat from picture 2 on the man"*). They can't be combined with a painted area.
+
 **To improve a short prompt**, click **Improve** under the prompt box. Check the result, then click **Use**.
 
 **To make several pictures:** **Queue ▾** next to Make picture has these options:
@@ -245,9 +262,10 @@ The phone app has four tabs:
 
 - **Create**: the same choices as the window. That's new or edit, model, shape (including your screens), size, how many, seed, the word check, **Advanced** (steps, guidance, sampler, negative prompt) and **Compare models**.
   - To edit, choose **Photo from phone** (photos are shrunk to the largest size the models make) or **From the gallery**. Then type an instruction, or tap **Paint area** and paint over the part to change with your finger.
+  - **Reference pictures**: add photos from the phone or the gallery (several at once), and call them picture 1, picture 2... in the description. Tap the cross on one to remove it.
   - **Improve** and **From a picture** run the prompt tools on the PC (or on Gemini, if you've added a key).
 - **Queue**: what's waiting (remove items, run or stop the queue), prompt tools and copies in progress, and every picture finished since the app started. A bar at the top shows the current picture's progress and time left on every tab, with **Cancel**.
-- **Gallery**: everything in the output folder, newest first, with search. Tap a picture to see it with its prompt and settings. From there you can **Download**, **Use prompt**, make **4 variations**, **Edit this**, make a **Bigger copy** (2x or 4x), **Fix words**, get a **Prompt from it**, **Set as wallpaper** on the PC, or **Delete** (to the PC's Recycle Bin).
+- **Gallery**: everything in the output folder, newest first, with search. Tap a picture to see it with its prompt and settings. From there you can **Download**, **Use prompt**, make **4 variations**, **Edit this**, **Use as reference**, make a **Bigger copy** (2x or 4x), **Fix words**, get a **Prompt from it**, **Set as wallpaper** on the PC, or **Delete** (to the PC's Recycle Bin).
 - **More**: the PC's name, screens and models, **Put the computer's previous wallpaper back**, and **Sign out**.
 
 The phone stays signed in for 30 days. **Sign out all phones** in the Phone access window signs every phone out, and so does changing the password.
@@ -361,6 +379,7 @@ It makes one small picture through the app and writes `selftest-result.json`.
 | `moss-image-pc/tools/moss_extras.py` | Gallery, queue and compare, enhancer, upscaling, wallpaper of the day, paint-to-edit, layout boxes, advanced settings, phone access window |
 | `moss-image-pc/tools/moss_wallpaper.py` | Sets Windows wallpapers per monitor or spanned (IDesktopWallpaper), with undo |
 | `moss-image-pc/tools/moss_wallpaper_mac.py` | The same for macOS desktop pictures (AppKit) |
+| `moss-image-pc/tools/moss_refs.py` | Reference pictures: per-model limits, and the smaller upright copies the engine gets |
 | `moss-image-pc/tools/moss_platform.py` | What differs between Windows and macOS: screens, memory, keys, files, schedules |
 | `moss-image-pc/tools/mac_setup.py`, `download_models.py` | Mac engines, app and self-check; model downloads |
 | `moss-image-pc/tools/moss_remote.py` | The phone web server: sign-in, sessions, HTTPS certificates, files and the JSON API's routes |

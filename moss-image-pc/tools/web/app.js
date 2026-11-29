@@ -6,10 +6,12 @@ const $ = (id) => document.getElementById(id);
 const S = {
   opts: null, state: null, mode: 'new', tab: 'create',
   source: null,            // picture to edit: {name, w, h}
+  refs: [],                // reference pictures: [{name}], picture 1, 2... in the prompt
   strokes: [],             // painted area, in 0..1 picture coordinates
   gallery: { items: [], total: 0, q: '', loaded: false, busy: false },
   viewer: { names: [], i: 0, info: null },
-  picking: false, lastDone: null, online: true,
+  picking: false,          // choosing from the gallery: 'source' or 'ref'
+  lastDone: null, online: true,
 };
 
 // ---------------- small helpers ----------------
@@ -163,7 +165,8 @@ function updateMode() {
   $('size-new').hidden = edit;
   $('compare').hidden = edit;
   const painted = edit && hasPaint();
-  $('prompt-label').textContent = !edit ? 'What do you want to see?' : painted ? 'What goes in the painted area?' : 'What should change?';
+  $('prompt-label').textContent = !edit ? (S.refs.length ? 'What should the new picture show?' : 'What do you want to see?')
+    : painted ? 'What goes in the painted area?' : 'What should change?';
   $('prompt').placeholder = !edit ? 'A cozy cabin in a snowy forest at dusk, warm light in the windows'
     : painted ? 'A red sports car' : 'Make it night, with the windows lit';
   let note = 'Choose the picture to change. With an instruction ("make it night"), the whole picture is redrawn; paint an area to change only that part and keep the rest exactly.';
@@ -175,8 +178,49 @@ function updateMode() {
   $('src-note').textContent = note;
   $('src-paint').disabled = !S.source;
   $('src-paint').textContent = hasPaint() ? 'Change painted area' : 'Paint area';
+  renderRefs();
   updateGo();
   refreshEstimate();
+}
+
+// ---------------- reference pictures ----------------
+function renderRefs() {
+  const m = model(), edit = S.mode === 'edit', first = edit ? 2 : 1;
+  const strip = $('refs-strip'); strip.textContent = '';
+  S.refs.forEach((r, i) => {
+    strip.append(el('div', { class: 'ref' },
+      el('img', { src: picUrl('thumb', r.name), alt: '' }),
+      el('span', { class: 'num' }, String(first + i)),
+      el('button', { type: 'button', class: 'x', 'aria-label': 'Remove', onclick: () => { S.refs.splice(i, 1); updateMode(); } }, '\u2715')));
+  });
+  $('refs-count').textContent = S.refs.length ? `(${S.refs.length})` : '';
+  let note, bad = false;
+  const room = m ? m.refs - (edit ? 1 : 0) : 0;
+  if (S.refs.length && m && !m.refs) {
+    const can = S.opts.models.filter((x) => x.refs && x.available).map((x) => x.name.replace(/ \(.*\)$/, ''));
+    note = `${m.name} can't use reference pictures.` + (can.length ? ` These can: ${can.join(', ')}.` : ''); bad = true;
+  } else if (S.refs.length && edit && hasPaint()) {
+    note = "Reference pictures can't be used with a painted area. Clear the painted area, or remove them."; bad = true;
+  } else if (S.refs.length > room) {
+    note = `${m.name} takes up to ${m.refs} pictures at once${edit ? ', counting the one being edited' : ''}. Remove some.`; bad = true;
+  } else if (!S.refs.length) {
+    note = edit ? 'Add pictures to take things from. The picture being edited is picture 1, so these are picture 2 onward.'
+      : 'Add photos of people, things or places, then describe the new picture and call them picture 1, picture 2 and so on.';
+  } else {
+    note = edit ? 'The picture being edited is picture 1, so these are picture 2 onward. For example: "put the hat from picture 2 on the man".'
+      : 'Call them picture 1, picture 2... in the description. For example: "the woman from picture 1 riding the bicycle from picture 2".';
+  }
+  $('refs-note').textContent = note;
+  $('refs-note').classList.toggle('bad', bad);
+  if (S.refs.length) $('refs-card').open = true;
+}
+
+function addRef(name) {
+  const most = (S.opts && S.opts.limits.refs) || 6;
+  if (S.refs.some((r) => r.name === name)) { toast('That picture is already a reference.'); return; }
+  if (S.refs.length >= most) { toast(`That's the most: ${most} reference pictures.`, true); return; }
+  S.refs.push({ name });
+  updateMode();
 }
 
 function updateGo() {
@@ -191,7 +235,8 @@ function updateGo() {
 const refreshEstimate = debounce(async () => {
   const m = model(); if (!m) return;
   const q = new URLSearchParams({ model: m.key, mode: S.mode, shape: $('shape').value, tier: $('tier').value,
-    w: $('cw').value, h: $('ch').value, source: S.source ? S.source.name : '', masked: hasPaint() ? '1' : '0' });
+    w: $('cw').value, h: $('ch').value, source: S.source ? S.source.name : '', masked: hasPaint() ? '1' : '0',
+    refs: S.refs.map((r) => r.name).join('|') });
   try {
     const r = await api('/api/estimate?' + q);
     let text = r.text || '';
@@ -222,6 +267,7 @@ function collect() {
       sampler: $('adv-sampler').value, negative: $('adv-negative').value };
   }
   if (S.mode === 'new') { const cmp = compareKeys(); if (cmp.length >= 2) p.compare = cmp; }
+  p.refs = S.refs.map((r) => r.name);
   return p;
 }
 
@@ -551,7 +597,11 @@ function renderGallery(reset) {
 
 function galleryTap(i) {
   const it = S.gallery.items[i];
-  if (S.picking) { S.picking = false; $('pick-banner').hidden = true; setSource(it.name); showTab('create'); return; }
+  if (S.picking) {
+    const what = S.picking; S.picking = false; $('pick-banner').hidden = true;
+    if (what === 'ref') addRef(it.name); else setSource(it.name);
+    showTab('create'); return;
+  }
   openViewer(S.gallery.items.map((x) => x.name), i);
 }
 
@@ -676,6 +726,11 @@ function setupViewer() {
     const info = S.viewer.info; if (!info) return;
     closeViewer(); setMode('edit'); setSource(info.name, info.width, info.height); showTab('create');
     $('prompt').value = ''; refreshTokens(); $('prompt').focus();
+  };
+  $('v-ref').onclick = () => {
+    const info = S.viewer.info; if (!info) return;
+    closeViewer(); showTab('create'); addRef(info.name);
+    toast(`Added as picture ${S.refs.length + (S.mode === 'edit' ? 1 : 0)}.`);
   };
   $('v-upscale').onclick = () => upscaleSheet(S.viewer.info);
   $('v-fix').onclick = () => fixSheet(S.viewer.info);
@@ -930,7 +985,14 @@ function wire() {
     if (!f) return;
     try { const r = await uploadPhoto(f); await setSource(r.name, r.width, r.height); } catch (err) { toast(err.message, true, 8000); }
   };
-  $('src-gallery').onclick = () => { S.picking = true; showTab('gallery'); $('pick-banner').hidden = false; };
+  $('src-gallery').onclick = () => { S.picking = 'source'; showTab('gallery'); $('pick-banner').hidden = false; };
+  $('ref-gallery').onclick = () => { S.picking = 'ref'; showTab('gallery'); $('pick-banner').hidden = false; };
+  $('ref-file').onchange = async (e) => {
+    const files = [...e.target.files]; e.target.value = '';
+    for (const f of files) {
+      try { const r = await uploadPhoto(f); addRef(r.name); } catch (err) { toast(err.message, true, 8000); break; }
+    }
+  };
   $('pick-cancel').onclick = () => { S.picking = false; $('pick-banner').hidden = true; showTab('create'); };
   $('src-paint').onclick = openPainter;
   $('now-cancel').onclick = async () => {

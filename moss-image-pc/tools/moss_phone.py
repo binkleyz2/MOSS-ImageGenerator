@@ -24,6 +24,7 @@ import moss_cloud as C
 import moss_describe as D
 import moss_meta as M
 import moss_platform as P
+import moss_refs as R
 from moss_remote import ApiError
 
 UPLOADS = "uploads"                         # photos sent from a phone, inside the output folder
@@ -181,9 +182,11 @@ class Bridge:
                 cloud = bool(p.get("cloud"))
                 available = has_key if cloud else not app.missing_files(key)
                 adv = app.advanced_for(key)
+                can_take = bool(p["edit"]) and (cloud or not app.missing_files(key, edit=True))
                 models.append(dict(
                     key=key, name=p["name"], note=p.get("note", ""), license=p.get("license", ""), cloud=cloud,
-                    available=available, edit=bool(p["edit"]) and (cloud or not app.missing_files(key, edit=True)),
+                    available=available, edit=can_take,
+                    refs=(R.limits(p) or {}).get("max", 0) if can_take else 0,
                     no_edit=p.get("no_edit") or "", paint=not cloud, steps=p["steps"], cfg=p["cfg"],
                     sampler=p["sampler"] or "", adv=dict(steps=adv["steps"], cfg=adv["cfg"], negative=adv["negative"],
                                                          sampler=adv["sampler"])))
@@ -205,7 +208,7 @@ class Bridge:
                 text_check=bool(app.settings.get("text_check", True)), cloud_key=has_key,
                 pc=dict(name=platform.node(), os=P.OS_NAME, version=gm.__version__,
                         screens=[dict(name=s["name"], w=s["w"], h=s["h"]) for s in app.screens]),
-                limits=dict(max_pixels=gm.MAX_PIXELS, max_side=gm.MAX_SIDE, count=MAX_COUNT))
+                limits=dict(max_pixels=gm.MAX_PIXELS, max_side=gm.MAX_SIDE, count=MAX_COUNT, refs=R.MOST))
         return self.call(build)
 
     def tokens(self, text):
@@ -222,6 +225,10 @@ class Bridge:
             p = gm.PROFILES[key]
             editing = q.get("mode") == "edit"
             masked = q.get("masked") == "1"
+            refs = [r for r in (self.resolve(n) for n in (q.get("refs") or "").split("|")[:R.MOST] if n) if r]
+            problem = gm.refs_problem(p, len(refs), editing, masked)
+            if problem:
+                return dict(w=None, h=None, text=problem)
             if editing:
                 src = self.resolve(q.get("source", ""))
                 if not src:
@@ -230,8 +237,9 @@ class Bridge:
             else:
                 w, h, _screen, _shape, _tier = self.new_size(key, q)
             spec = dict(model=key, editing=editing, mask=masked, w=w, h=h,
-                        edit_src=str(src) if editing else None)
-            text = f"{w} x {h}, {gm.estimate(w, h, p, editing and not masked)}"
+                        edit_src=str(src) if editing else None, refs=[str(r) for r in refs])
+            ref_px = R.pixels(refs, p, extra=1 if editing else 0) if refs else 0
+            text = f"{w} x {h}, {gm.estimate(w, h, p, editing and not masked, ref_px)}"
             if p.get("cloud"):
                 text = f"{w} x {h} (Google picks the exact size), about ${price_for(spec):.2f} each"
             warn = self.memory_warning(spec) if not p.get("cloud") else ""
@@ -384,6 +392,10 @@ class Bridge:
         if editing:
             src = self.need(params.get("source", ""))
             mask = self.save_mask(params.get("mask"), src)
+        names = params.get("refs") or []
+        if not isinstance(names, list) or len(names) > R.MOST:
+            raise ApiError(f"Choose up to {R.MOST} reference pictures.")
+        refs = list(dict.fromkeys(self.need(str(n)) for n in names))
         specs = []
         for key in keys:
             p = gm.PROFILES[key]
@@ -397,10 +409,13 @@ class Bridge:
                 if editing and not mask and not p["edit"]:
                     raise ApiError((p.get("no_edit") or f"{p['name']} can't follow edit instructions.") +
                                    " Paint the area to change, or pick another model.")
-                missing = app.missing_files(key, edit=editing and not mask)
+                missing = app.missing_files(key, edit=(editing and not mask) or bool(refs))
                 if missing:
                     raise ApiError(f"{p['name']} isn't fully downloaded on the computer "
                                    f"({len(missing)} file{'s' if len(missing) > 1 else ''} missing).")
+            problem = gm.refs_problem(p, len(refs), editing, bool(mask))
+            if problem:
+                raise ApiError(problem)
             adv = app.advanced_for(key)
             o = params.get("adv") or {}
             if len(keys) == 1 and isinstance(o, dict) and not p.get("cloud"):
@@ -431,7 +446,7 @@ class Bridge:
                          f"phone: {short}" + (f" ({i + 1} of {count})" if count > 1 else ""))
                 spec = X().base_spec(app, key, prompt, w, h, screen=screen, shape=shape, tier=tier, label=label,
                                      seed=seed if not isinstance(seed, int) else seed + i)
-                spec.update(editing=editing, edit_src=str(src) if editing else None,
+                spec.update(editing=editing, edit_src=str(src) if editing else None, refs=[str(r) for r in refs],
                             mask=str(mask) if mask else None, adv=adv, phone=True,
                             text_check=bool(params.get("text_check", True)) and
                             (bool(D.quoted_text(prompt)) or (editing and not mask)))
@@ -444,7 +459,9 @@ class Bridge:
         cloud = [s for s in specs if gm.PROFILES[s["model"]].get("cloud")]
         if cloud and "cost" not in confirmed:
             total = sum(price_for(s) for s in cloud)
-            sent = "your prompt and the picture" if editing else "your prompt"
+            pictures = len(refs) + (1 if editing else 0)
+            sent = ("your prompt and the pictures" if pictures > 1 else "your prompt and the picture" if pictures
+                    else "your prompt")
             raise ApiError(f"Nano Banana sends {sent} to Google, and is billed to your Gemini API key: about "
                            f"${total:.2f} for {len(cloud)} picture{'s' if len(cloud) > 1 else ''}. Pictures from Google "
                            "carry its invisible SynthID watermark. Go ahead?", 409, confirm="cost")
@@ -577,10 +594,12 @@ class Bridge:
         def in_use():
             app = self.app
             job = app.job or {}
-            used = {str(s.get("edit_src")) for s in app.queue} | {str((job.get("spec") or {}).get("edit_src"))}
+            specs = list(app.queue) + [job.get("spec") or {}]
+            used = {str(s.get("edit_src")) for s in specs} | {str(r) for s in specs for r in s.get("refs") or []}
             return str(path) in used
         if self.call(in_use):
-            raise ApiError("That picture is being edited (or waiting to be). Try again when it's done.", 409)
+            raise ApiError("That picture is being used for a picture (or waiting to be). Try again when it's done.",
+                           409)
         extras = [path.with_suffix(".txt")] + list(X().screen_parts(path).values())
         P.move_to_trash(path)
         for extra in extras:

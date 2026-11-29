@@ -128,12 +128,15 @@ def extract(response):
     return (base64.b64decode(images[-1]) if images else None), texts
 
 
-def generate(api_key, prompt, aspect=None, size="1K", image_bytes=None, image_mime="image/png", timeout=300):
-    """Make (or, with image_bytes, edit) a picture. Returns the picture's bytes; raises CloudError."""
+def generate(api_key, prompt, aspect=None, size="1K", image_bytes=None, image_mime="image/png", timeout=300,
+             images=None):
+    """Make a picture, from the prompt and any pictures given (the one to edit, then reference pictures).
+    images = [(bytes, mime type), ...]; image_bytes is the older way to give one. Returns the picture's bytes;
+    raises CloudError."""
     parts = [{"type": "text", "text": prompt}]
-    if image_bytes:
-        parts.append({"type": "image", "mime_type": image_mime,
-                      "data": base64.b64encode(image_bytes).decode("ascii")})
+    pictures = list(images or []) + ([(image_bytes, image_mime)] if image_bytes else [])
+    for data, mime in pictures:
+        parts.append({"type": "image", "mime_type": mime, "data": base64.b64encode(data).decode("ascii")})
     # Google only returns JPEG here ("image/png" is refused); the app re-saves it as PNG or JPEG.
     response_format = {"type": "image", "mime_type": "image/jpeg", "image_size": size}
     if aspect:

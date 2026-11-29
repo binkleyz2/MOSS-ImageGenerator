@@ -21,6 +21,7 @@ import moss_cloud as C
 import moss_describe as D
 import moss_meta as M
 import moss_platform as P
+import moss_refs as R
 
 SAMPLERS = ["", "euler", "euler_a", "heun", "dpm2", "dpm++2s_a", "dpm++2m", "dpm++2mv2", "ipndm", "ipndm_v",
             "lcm", "ddim_trailing", "tcd"]
@@ -578,10 +579,15 @@ def compare_dialog(app):
     ttk.Label(f, text="Makes the same prompt, at the same shape and size, with each model you tick, then shows "
                       "the results side by side.", wraplength=480, justify="left").grid(row=0, column=0, sticky="w")
     picks = []
+    refs = base.get("refs") or []
     for key, p in gm.PROFILES.items():
-        usable = bool(C.find_key(app.settings)) if p.get("cloud") else not app.missing_files(key)
+        usable = bool(C.find_key(app.settings)) if p.get("cloud") else not app.missing_files(key, edit=bool(refs))
+        why = "not available"
+        if usable and gm.refs_problem(p, len(refs)):
+            usable, why = False, ("can't use reference pictures" if not R.limits(p) else
+                                  f"takes up to {R.limits(p)['max']} reference pictures")
         var = tk.BooleanVar(value=usable and not p.get("cloud"))
-        cb = ttk.Checkbutton(f, text=p["name"] + ("" if usable else "  (not available)"), variable=var)
+        cb = ttk.Checkbutton(f, text=p["name"] + ("" if usable else f"  ({why})"), variable=var)
         cb.grid(row=len(picks) + 1, column=0, sticky="w", pady=(4, 0))
         if not usable:
             cb.state(["disabled"])

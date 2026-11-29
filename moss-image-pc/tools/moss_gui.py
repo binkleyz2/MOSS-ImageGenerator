@@ -13,6 +13,7 @@ import os
 import queue
 import random
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -31,10 +32,11 @@ import moss_cloud as C
 import moss_describe as D
 import moss_meta as M
 import moss_platform as P
+import moss_refs as R
 import moss_updates as U
 import moss_extras as X
 
-__version__ = "1.10.0"
+__version__ = "1.11.0"
 FROZEN = getattr(sys, "frozen", False)          # True when running as the packaged .exe
 RESOURCES = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))   # bundled icon
 
@@ -67,6 +69,7 @@ SOFTWARE = f"MOSS Image Studio {__version__} (stable-diffusion.cpp)"
 
 # Models this app can run. "files" are engine options -> paths under models\.
 # "edit" adds what the model needs to change an existing picture (passed with -r).
+# "refs" lets it use reference pictures too (see moss_refs.limits); models without it can't.
 # step_secs: seconds per step for a ~1 MP picture on an RTX 4070 Ti SUPER (for time estimates).
 PROFILES = {
     "moss": dict(
@@ -86,7 +89,8 @@ PROFILES = {
                "--llm": "flux2-klein-4b/Qwen3-4B-Q8_0.gguf", "--vae": "flux2-vae.safetensors"},
         steps=4, cfg=1.0, sampler="euler", align=16, step_secs=0.5, exact_tokens=False,
         note="Very fast: 4 steps. Photos and general pictures.",
-        edit=dict(files={}, need=[], prompt_suffix="", steps=4, cfg=1.0, extra_secs=2)),
+        edit=dict(files={}, need=[], prompt_suffix="", steps=4, cfg=1.0, extra_secs=2),
+        refs=dict(max=5, each=1_050_000, total=3_200_000, power=1.5)),
     "flux3-klein": dict(
         name="FLUX.3 Image Klein", prefix="flux3klein", license="FLUX Kommunity (non-commercial; small businesses OK)",
         files={"--diffusion-model": "flux3-klein/flux3-image-klein-Q8_0.gguf",
@@ -94,7 +98,8 @@ PROFILES = {
         steps=16, cfg=1.0, sampler="euler", align=16, step_secs=0.25, size_power=1.8, exact_tokens=False,
         note="Newer FLUX: more detail and better edits, 16 steps. Works best with full descriptions "
              "(Enhance helps).",
-        edit=dict(files={}, need=[], prompt_suffix="", steps=16, cfg=1.0, extra_secs=5)),
+        edit=dict(files={}, need=[], prompt_suffix="", steps=16, cfg=1.0, extra_secs=5),
+        refs=dict(max=5, each=1_050_000, total=3_200_000, power=2.0)),
     "z-image-turbo": dict(
         name="Z-Image Turbo", prefix="zimage", license="Apache-2.0",
         files={"--diffusion-model": "z-image-turbo/z_image_turbo-Q8_0.gguf",
@@ -116,14 +121,16 @@ PROFILES = {
         # Editing needs plenty of free Windows commit memory (see memory_advice); with it, a 1 MP
         # edit takes about 50 s. Very dark sources get blown-out shadows, so MOSS or FLUX suit those.
         edit=dict(files={"--llm_vision": "qwen-image-2.1/mmproj-Qwen3VL-8B-Instruct-F16.gguf"},
-                  need=[], prompt_suffix="", steps=40, cfg=6.0, extra_secs=10)),
+                  need=[], prompt_suffix="", steps=40, cfg=6.0, extra_secs=10),
+        refs=dict(max=3, each=1_050_000, total=3_150_000, power=1.6)),   # 3 pictures: about 5 min
     "nano-banana": dict(
         name="Nano Banana 2.1 (Google cloud)", prefix="nanobanana", cloud=True,
         license="Google Gemini API terms",
         files={}, steps=0, cfg=0, sampler=None, align=16, step_secs=0, exact_tokens=False,
         note="Runs on Google's servers with your Gemini API key, about $0.03-0.11 per picture. "
              "Your prompt (and picture, when editing) goes to Google; pictures carry its SynthID watermark.",
-        edit=dict(files={}, need=[], prompt_suffix="", steps=0, cfg=0)),
+        edit=dict(files={}, need=[], prompt_suffix="", steps=0, cfg=0),
+        refs=dict(max=6, each=1_600_000, total=9_600_000)),
 }
 DEFAULT_PROFILE = "moss"
 
@@ -170,33 +177,36 @@ QUEUE_IDS = itertools.count(1)    # an id for each queued request (phone access 
 SPEED = {}        # model key -> how much slower (>1) or faster this computer is than the reference PC
 
 
-def base_secs(w, h, profile, editing=False):
-    """Seconds on the reference PC (RTX 4070 Ti SUPER), from earlier runs."""
+def base_secs(w, h, profile, editing=False, ref_px=0):
+    """Seconds on the reference PC (RTX 4070 Ti SUPER), from earlier runs. editing = the model is given pictures
+    (an edit or references); ref_px = pixels of the reference pictures (they make each step slower)."""
+    editing = editing or bool(ref_px)
     steps = profile["edit"]["steps"] if editing and profile["edit"] else profile["steps"]
-    secs = 10 + steps * profile["step_secs"] * ((w * h / 1e6) / 1.04) ** profile.get("size_power", 1.25)
+    step = profile["step_secs"] * ((w * h / 1e6) / 1.04) ** profile.get("size_power", 1.25)
+    secs = 10 + steps * step * R.slowdown(w, h, ref_px, profile)
     if editing and profile["edit"]:
         secs += profile["edit"].get("extra_secs", 0)
     return secs
 
 
-def learn_speed(key, secs, w, h, editing=False):
+def learn_speed(key, secs, w, h, editing=False, ref_px=0):
     """After a picture: remember how this computer's time compares with the reference PC's (slowly, so one
     odd run doesn't swing it)."""
-    expected = base_secs(w, h, PROFILES[key], editing)
+    expected = base_secs(w, h, PROFILES[key], editing, ref_px)
     if secs > 3 and expected > 0:
         ratio = max(0.2, min(50.0, secs / expected))
         old = SPEED.get(key)
         SPEED[key] = ratio if old is None else round(old * 0.6 + ratio * 0.4, 3)
 
 
-def estimate(w, h, profile=None, editing=False):
+def estimate(w, h, profile=None, editing=False, ref_px=0):
     """Rough time on this computer: the reference PC's time, adjusted by what this computer has shown."""
     profile = profile or PROFILES[DEFAULT_PROFILE]
     if profile.get("cloud"):
         return "usually 10-40 s"
     key = next((k for k, p in PROFILES.items() if p is profile), None)
     factor = SPEED.get(key) or (1.0 if P.IS_WIN else 6.0)          # a first guess for a Mac
-    secs = base_secs(w, h, profile, editing) * factor
+    secs = base_secs(w, h, profile, editing, ref_px) * factor
     if secs < 50:
         return "under a minute"
     mins = secs / 60
@@ -308,6 +318,33 @@ def memory_advice(job):
             "  - Or use another model: FLUX.2 Klein needs the least memory.")
 
 
+def refs_problem(profile, count, editing=False, masked=False):
+    """Why a model can't use this many reference pictures, or None."""
+    if not count:
+        return None
+    lim = R.limits(profile)
+    if not lim:
+        others = ", ".join(p["name"].split(" (")[0] for p in PROFILES.values() if R.limits(p))
+        return f"{profile['name']} can't use reference pictures. These can: {others}."
+    if editing and masked:
+        return ("Reference pictures can't be used with a painted area. Clear the painted area, or remove the "
+                "reference pictures.")
+    if count > lim["max"] - (1 if editing else 0):
+        return (f"{profile['name']} takes up to {lim['max']} pictures at once" +
+                (", counting the one being edited" if editing else "") + "; remove some.")
+    return None
+
+
+def ref_subject(src_name, ref_names):
+    """The picture's subject line: what it was edited from and made with."""
+    parts = []
+    if src_name:
+        parts.append(f"Edited from {src_name}")
+    if ref_names:
+        parts.append(("with" if src_name else "Made from") + " reference pictures " + ", ".join(ref_names))
+    return " ".join(parts)
+
+
 def write_txt(final, job):
     tokens = f"{job['tokens']:,}" if job["tokens"] is not None else "unknown"
     how = "exact" if job["profile"]["exact_tokens"] else "approximate"
@@ -317,6 +354,8 @@ def write_txt(final, job):
              f"Image: {final.name}", f"Model: {job['profile']['name']}", f"Size: {job['w']} x {job['h']}"]
     if job["edit_src"]:
         lines.append(f"Edited from: {job['edit_src']}")
+    for i, name in enumerate(job.get("refs") or [], 2 if job["edit_src"] else 1):
+        lines.append(f"Picture {i}: {name}")
     if job.get("screen"):
         lines.append(f"Made for: {job['shape']}" + (" (scaled up)" if job["upscale"] else ""))
     lines += [f"Seed: {job['seed']}", f"Steps: {job['steps']}", f"CFG scale: {job['cfg']}",
@@ -875,9 +914,27 @@ class Studio:
         self.model_note = ttk.Label(box, text="", style="Hint.TLabel", wraplength=440)
         self.model_note.grid(row=1, column=0, columnspan=4, sticky="w")
         self.key_btn = ttk.Button(box, text="API key...", command=self.edit_api_key)
+        pics = ttk.Frame(box)              # the picture to edit and the reference pictures
+        pics.grid(row=2, column=0, columnspan=4, sticky="we")
+        # Reference pictures (both modes): photos the model uses, called picture 1, 2... in the prompt
+        self.refs = []
+        self.ref_photos = []
+        self.refs_row = ttk.Frame(pics)
+        self.refs_row.pack(side="bottom", fill="x", pady=(6, 0))
+        line = ttk.Frame(self.refs_row)
+        line.pack(fill="x")
+        ttk.Label(line, text="Reference pictures:").pack(side="left")
+        self.refs_strip = ttk.Frame(line)
+        self.refs_strip.pack(side="left", padx=6)
+        self.refs_clear = ttk.Button(line, text="Clear", command=self.clear_refs)
+        self.refs_clear.pack(side="right")
+        add = ttk.Button(line, text="Add ▾")
+        add.configure(command=lambda: self.refs_menu(add))
+        add.pack(side="right", padx=4)
+        self.refs_hint = ttk.Label(self.refs_row, text="", style="Hint.TLabel", wraplength=440)
+        self.refs_hint.pack(anchor="w")
         # Picture to edit (Edit mode only)
-        self.edit_row = ttk.Frame(box)
-        self.edit_row.grid(row=2, column=0, columnspan=4, sticky="we", pady=(6, 0))
+        self.edit_row = ttk.Frame(pics)
         ttk.Label(self.edit_row, text="Picture to edit:").pack(side="left")
         self.edit_label = ttk.Label(self.edit_row, text="none chosen", style="Hint.TLabel", width=20)
         self.edit_label.pack(side="left", padx=6)
@@ -885,7 +942,6 @@ class Studio:
         ttk.Button(self.edit_row, text="Choose...", command=self.choose_edit_src).pack(side="right", padx=(0, 4))
         ttk.Button(self.edit_row, text="Use the picture shown", command=self.use_shown_as_src
                    ).pack(side="right", padx=4)
-        self.edit_row.grid_remove()
 
         self.prompt = self.make_text(box, height=8, width=58, wrap="word", font=(P.UI_FONT, 10), undo=True)
         sb = ttk.Scrollbar(box, command=self.prompt.yview)
@@ -1266,6 +1322,7 @@ class Studio:
             self.set_edit_src(self.edit_src)
         else:
             self.apply_preset()
+        self.refs_refresh()
         self.update_tokens()
         self.save_settings()
         if labels[chosen].endswith("(not downloaded)"):
@@ -1287,11 +1344,9 @@ class Studio:
         editing = self.mode.get() == "edit"
         if editing and not self.profile.get("cloud") and not self.profile["edit"] and not self.edit_mask:
             self.status.configure(text=f"{self.profile['name']} changes painted areas only: use Paint area...")
-        self.prompt_box.configure(text=(" What goes in the painted area? " if self.edit_mask else
-                                        " What should change? ") if editing else " What do you want to see? ")
         self.go_btn.configure(text="Edit picture" if editing else "Make picture")
         if editing:
-            self.edit_row.grid()
+            self.edit_row.pack(side="top", fill="x", pady=(6, 0))
             for w in (self.aspect_box, self.tier_box, *self.spins):
                 w.state(["disabled"])
             self.screen_box.grid_remove()
@@ -1299,11 +1354,12 @@ class Studio:
                 self.set_edit_src(self.current)
             self.update_size_label()
         else:
-            self.edit_row.grid_remove()
+            self.edit_row.pack_forget()
             self.aspect_box.state(["!disabled", "readonly"])
             for w in self.spins:
                 w.state(["!disabled"])
             self.apply_preset()
+        self.refs_refresh()
 
     def set_edit_src(self, path):
         """Use path as the picture to edit; the new picture keeps its size (within the limits)."""
@@ -1332,9 +1388,12 @@ class Studio:
         if self.edit_mask:
             name += "  + painted area"
         self.edit_label.configure(text=name)
+        self.refs_refresh()
+
+    def prompt_title(self):
         if self.mode.get() == "edit":
-            self.prompt_box.configure(text=" What goes in the painted area? " if self.edit_mask
-                                      else " What should change? ")
+            return " What goes in the painted area? " if self.edit_mask else " What should change? "
+        return " What should the new picture show? " if self.refs else " What do you want to see? "
 
     def choose_edit_src(self):
         path = filedialog.askopenfilename(
@@ -1350,6 +1409,117 @@ class Studio:
             self.set_edit_src(self.current)
         else:
             messagebox.showinfo("Edit a picture", "No picture is shown yet. Use Choose... to pick one.")
+
+    # ---------------- reference pictures ----------------
+    def refs_menu(self, widget):
+        menu = tk.Menu(self.root, tearoff=0)
+        menu.add_command(label="Pictures or photos...", command=self.choose_refs)
+        menu.add_command(label="The picture shown", command=self.add_shown_ref)
+        menu.tk_popup(widget.winfo_rootx(), widget.winfo_rooty() + widget.winfo_height())
+
+    def choose_refs(self):
+        paths = filedialog.askopenfilenames(
+            parent=self.root, initialdir=self.settings.get("refs_dir") or self.out_dir.get() or str(DEFAULT_OUT),
+            title="Choose reference pictures (people, things, places or a style to use)", filetypes=R.PICTURE_TYPES)
+        if paths:
+            self.settings["refs_dir"] = str(Path(paths[0]).parent)
+            self.add_refs(paths)
+
+    def add_shown_ref(self):
+        if self.current:
+            self.add_refs([self.current])
+        else:
+            messagebox.showinfo("Reference pictures", "No picture is shown yet. Use Pictures or photos... instead.")
+
+    def add_refs(self, paths):
+        bad, full = [], False
+        for p in map(Path, paths):
+            if p in self.refs:
+                continue
+            if len(self.refs) >= R.MOST:
+                full = True
+                break
+            try:
+                R.upright_size(p)
+            except Exception:
+                bad.append(p.name)
+                continue
+            self.refs.append(p)
+        if bad:
+            messagebox.showerror("Reference pictures", "These couldn't be opened as pictures:\n" + "\n".join(bad))
+        if full:
+            messagebox.showinfo("Reference pictures", f"That's the most: {R.MOST} reference pictures.")
+        self.refs_refresh()
+
+    def clear_refs(self):
+        self.refs = []
+        self.refs_refresh()
+
+    def ref_click(self, i, widget):
+        def move(d):
+            self.refs[i], self.refs[i + d] = self.refs[i + d], self.refs[i]
+            self.refs_refresh()
+
+        def remove():
+            del self.refs[i]
+            self.refs_refresh()
+        menu = tk.Menu(self.root, tearoff=0)
+        menu.add_command(label=f"Show {self.refs[i].name}", command=lambda: self.show_picture(self.refs[i]))
+        if i > 0:
+            menu.add_command(label="Move earlier", command=lambda: move(-1))
+        if i < len(self.refs) - 1:
+            menu.add_command(label="Move later", command=lambda: move(1))
+        menu.add_separator()
+        menu.add_command(label="Remove", command=remove)
+        menu.tk_popup(widget.winfo_rootx(), widget.winfo_rooty() + widget.winfo_height())
+
+    def refs_problem(self):
+        """Why the window's reference pictures can't be used, or None."""
+        return refs_problem(self.profile, len(self.refs), self.mode.get() == "edit", bool(self.edit_mask))
+
+    def ref_px(self):
+        """Pixels of the reference pictures as the model gets them (for estimates)."""
+        if not self.refs or not R.limits(self.profile) or self.refs_problem():
+            return 0
+        return R.pixels(self.refs, self.profile, extra=1 if self.mode.get() == "edit" else 0)
+
+    def refs_refresh(self):
+        if not hasattr(self, "refs_strip"):
+            return
+        for w in self.refs_strip.winfo_children():
+            w.destroy()
+        self.ref_photos = []
+        self.refs = [p for p in self.refs if p.exists()]
+        first = 2 if self.mode.get() == "edit" else 1
+        for i, path in enumerate(self.refs):
+            try:
+                photo = ImageTk.PhotoImage(R.thumbnail(path, (72, 44)))
+            except Exception:
+                photo = None
+            self.ref_photos.append(photo)
+            lbl = ttk.Label(self.refs_strip, image=photo, text=str(first + i), compound="top", cursor="hand2")
+            lbl.pack(side="left", padx=2)
+            lbl.bind("<Button-1>", lambda e, i=i, w=lbl: self.ref_click(i, w))
+        if not self.refs:
+            ttk.Label(self.refs_strip, text="none", style="Hint.TLabel").pack(side="left")
+        self.refs_clear.state(["!disabled"] if self.refs else ["disabled"])
+        problem = self.refs_problem()
+        if problem:
+            text = problem
+        elif not self.refs:
+            text = ("Optional: add photos of people, things or places to use. In the description, call them "
+                    "picture 1, picture 2 and so on." if first == 1 else
+                    "Optional: add pictures to take things from. The picture being edited is picture 1, so these "
+                    "are picture 2 onward.")
+        elif first == 1:
+            text = ('Describe the new picture and call these picture 1, picture 2... For example: "the woman from '
+                    'picture 1 riding the bicycle from picture 2". Click one to show, move or remove it.')
+        else:
+            text = ('The picture being edited is picture 1, so these are picture 2 onward. For example: "put the hat '
+                    'from picture 2 on the man". Click one to show, move or remove it.')
+        self.refs_hint.configure(text=text, foreground=self.colors["error"] if problem else self.colors["hint"])
+        self.prompt_box.configure(text=self.prompt_title())
+        self.update_size_label()
 
     # ---------------- prompt and tokens ----------------
     def load_tokenizer(self):
@@ -1510,7 +1680,7 @@ class Studio:
                         "usually 10-40 s  ·  no seeds")
             self.size_label.configure(text=text, foreground=self.colors["hint"])
             return
-        text = f"{w} x {h}  ·  {w * h / 1e6:.2f} MP  ·  {estimate(w, h, self.profile, self.mode.get() == "edit")}{note}"
+        text = f"{w} x {h}  ·  {w * h / 1e6:.2f} MP  ·  {estimate(w, h, self.profile, self.mode.get() == "edit", self.ref_px())}{note}"
         scr = self.screen_choice()
         if self.mode.get() == "edit":
             text = f"Same shape as the picture being edited: {text}"
@@ -1631,7 +1801,11 @@ class Studio:
         if mask and self.profile.get("cloud"):
             return problem("Paint an area", "Nano Banana can't use a painted area. Clear the painted area, or "
                                             "choose a model on this PC.")
-        if not quiet and not self.check_install(edit=editing and not mask):
+        self.refs_refresh()                    # drops pictures that were moved or deleted
+        refs = [str(p) for p in self.refs]
+        if refs and self.refs_problem():
+            return problem("Reference pictures", self.refs_problem())
+        if not quiet and not self.check_install(edit=(editing and not mask) or bool(refs)):
             return None
         adv = self.advanced_for()
         raw_prompt = self.prompt.get("1.0", "end").strip()
@@ -1659,14 +1833,17 @@ class Studio:
                     screen=scr, shape=self.aspect.get(), tier=self.tier.get(),
                     upscale=bool(scr) and self.upscale.get(), split=bool(scr) and self.split.get(),
                     ai_upscale=bool(scr) and self.upscale.get() and self.ai_upscale.get() and UPSCALER.exists(),
-                    adv=adv, label="",
+                    adv=adv, label="", refs=refs,
                     text_check=self.text_check.get() and (bool(D.quoted_text(prompt)) or (editing and not mask)))
 
     def memory_need(self, spec):
         """(GB a request usually needs, GB the computer can promise now or None)."""
         profile = PROFILES[spec["model"]]
-        files_gb = sum(p.stat().st_size for p in profile_files(profile, spec["editing"]) if p.exists()) / 2**30
-        need = files_gb * 1.1 + 3 * spec["w"] * spec["h"] / 1e6 + 1
+        refs = spec.get("refs") or []
+        files_gb = sum(p.stat().st_size for p in profile_files(profile, spec["editing"] or bool(refs))
+                       if p.exists()) / 2**30
+        ref_px = R.pixels(refs, profile, extra=1 if spec["editing"] else 0) if R.limits(profile) else 0
+        need = files_gb * 1.1 + 3 * (spec["w"] * spec["h"] + ref_px) / 1e6 + 1
         return need, memory_free_gb()[1]
 
     def memory_ok(self, spec):
@@ -1694,15 +1871,22 @@ class Studio:
             Path(spec["out_dir"]).mkdir(parents=True, exist_ok=True)
         except OSError as e:
             return self.launch_failed(spec, f"Can't use the output folder: {e}", interactive)
+        refs = spec.get("refs") or []
+        gone = [Path(r).name for r in refs if not Path(r).exists()]
+        if gone:
+            return self.launch_failed(spec, "A reference picture is gone: " + ", ".join(gone), interactive)
+        bad = refs_problem(profile, len(refs), spec["editing"], bool(spec["mask"]))
+        if bad:
+            return self.launch_failed(spec, bad, interactive)
         if profile.get("cloud"):
             return self.launch_cloud(spec, interactive)
-        if not SD_CLI.exists() or any(not p.exists() for p in profile_files(profile, spec["editing"] and not spec["mask"])):
-            return self.launch_failed(spec, f"{profile['name']}'s files aren't all downloaded.", interactive)
         editing, mask = spec["editing"], spec["mask"]
+        use_edit = (editing and not mask) or bool(refs)  # the model is given pictures (-r): an edit or references
+        if not SD_CLI.exists() or any(not p.exists() for p in profile_files(profile, use_edit)):
+            return self.launch_failed(spec, f"{profile['name']}'s files aren't all downloaded.", interactive)
         adv, w, h = spec["adv"], spec["w"], spec["h"]
         seed = random.randint(0, 2**30 - 1) if spec["seed"] == "random" else int(spec["seed"])
         scr = spec["screen"]
-        use_edit = editing and not mask                  # instruction edit (reference picture)
         if use_edit:
             steps, cfg = profile["edit"]["steps"], profile["edit"]["cfg"]
         else:
@@ -1713,6 +1897,8 @@ class Studio:
             tail = f"_{'screens' if len(scr['parts']) > 1 else 'screen'}{scr['W']}x{scr['H']}"
         if editing:
             tail = "_inpaint" if mask else "_edit"
+        elif refs:
+            tail += "_refs"
         final = Path(spec["out_dir"]) / f"{profile['prefix']}_{stamp}_{w}x{h}_seed{seed}{tail}.{spec['fmt']}"
         prompt = spec["prompt"]
         tokens = self.count_tokens(prompt)
@@ -1731,17 +1917,30 @@ class Studio:
         src_name = Path(spec["edit_src"]).name if editing else None
         if editing:
             settings += f", {'inpaint (painted area; the rest kept exactly)' if mask else 'edit'} of {src_name}"
+        ref_names = [Path(r).name for r in refs]
+        if refs:
+            settings += ", reference pictures: " + ", ".join(ref_names)
         if spec.get("text_tries"):
             settings += f", text check try {len(spec['text_tries']) + 1} of {TEXT_TRIES}"
         meta = dict(title=("Edit: " if editing else "") + auto_title(prompt),
-                    subject=f"Edited from {src_name}" if editing else "", comment=prompt,
+                    subject=ref_subject(src_name if editing else None, ref_names), comment=prompt,
                     authors=spec["authors"], copyright=spec["copyright"], tags=spec["tags"], software=SOFTWARE,
                     date_taken=when.strftime("%Y:%m:%d %H:%M:%S"), settings=settings)
         job = dict(prompt=prompt, w=w, h=h, seed=seed, final=final, raw=final.with_name(final.stem + ".engine.png"),
                    tokens=tokens, save_txt=spec["save_txt"], when=when, meta=meta, profile=profile,
                    steps=steps, cfg=cfg, edit_src=src_name, screen=scr, shape=spec["shape"], tier=spec["tier"],
                    model=spec["model"], upscale=spec["upscale"], split=spec["split"], ai_upscale=spec["ai_upscale"],
-                   mask=mask, edit_path=spec["edit_src"] if mask else None, cancelled=False, spec=spec)
+                   mask=mask, edit_path=spec["edit_src"] if mask else None, cancelled=False, spec=spec,
+                   refs=ref_names)
+        ref_copies = []
+        if refs:
+            try:
+                job["ref_dir"] = Path(tempfile.mkdtemp(prefix="moss-refs-"))
+                ref_copies = R.prepare(refs, profile, job["ref_dir"], extra=1 if editing else 0)
+                job["ref_px"] = sum(R.upright_size(c)[0] * R.upright_size(c)[1] for c in ref_copies)
+            except Exception as e:
+                job.get("ref_dir") and shutil.rmtree(job["ref_dir"], ignore_errors=True)
+                return self.launch_failed(spec, f"A reference picture couldn't be read: {e}", interactive)
         cmd = [str(SD_CLI)]
         files = dict(profile["files"])
         if use_edit:
@@ -1759,7 +1958,8 @@ class Studio:
             cmd.append("--vae-tiling")
         engine_prompt = prompt
         if use_edit:
-            cmd += ["-r", spec["edit_src"]]
+            for picture in ([spec["edit_src"]] if editing else []) + [str(c) for c in ref_copies]:
+                cmd += ["-r", picture]                   # picture 1, 2, ... in the order given
             engine_prompt += profile["edit"]["prompt_suffix"]
         elif mask:
             cmd += ["-i", spec["edit_src"], "--mask", mask, "--strength", "1.0"]
@@ -1774,6 +1974,7 @@ class Studio:
             job["proc"] = subprocess.Popen(cmd, cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except OSError as e:
+            job.get("ref_dir") and shutil.rmtree(job["ref_dir"], ignore_errors=True)
             self.finish_ui()
             return self.launch_failed(spec, f"Could not start the image engine: {e}", interactive)
         self.job = job
@@ -1821,11 +2022,15 @@ class Studio:
             label = f"{aspect.replace(':', 'x')}_{size}"
             if scr:
                 label += f"_{'screens' if len(scr['parts']) > 1 else 'screen'}{scr['W']}x{scr['H']}"
+        refs = spec.get("refs") or []
+        if refs and not editing:
+            label += "_refs"
         price = C.PRICE_USD[size]
         if not self.settings.get("cloud_ok"):
             if not interactive:
                 return self.launch_failed(spec, "Nano Banana hasn't been confirmed in the window yet.", False)
-            sent = "your prompt and the picture" if editing else "your prompt"
+            sent = ("your prompt and the pictures" if editing and refs or len(refs) > 1 else
+                    "your prompt and the picture" if editing or refs else "your prompt")
             if not messagebox.askokcancel(
                     "Nano Banana (Google cloud)",
                     f"This sends {sent} to Google, and each picture is billed to your Gemini API key "
@@ -1838,17 +2043,20 @@ class Studio:
         when = datetime.now()
         prompt = spec["prompt"]
         src_name = Path(spec["edit_src"]).name if editing else None
+        ref_names = [Path(r).name for r in refs]
         meta = dict(title=("Edit: " if editing else "") + auto_title(prompt),
-                    subject=f"Edited from {src_name}" if editing else "", comment=prompt,
+                    subject=ref_subject(src_name, ref_names), comment=prompt,
                     authors=spec["authors"], copyright=spec["copyright"], tags=spec["tags"], software=SOFTWARE,
-                    date_taken=when.strftime("%Y:%m:%d %H:%M:%S"), settings="")
+                    date_taken=when.strftime("%Y:%m:%d %H:%M:%S"),
+                    settings=("reference pictures: " + ", ".join(ref_names)) if refs else "")
         job = dict(prompt=prompt, w=w, h=h, seed="n/a", final=final, raw=final.with_name(final.stem + ".engine.png"),
                    tokens=self.count_tokens(prompt), save_txt=spec["save_txt"], when=when, meta=meta, profile=profile,
                    steps="n/a", cfg="n/a", edit_src=src_name, edit_path=spec["edit_src"] if editing else None,
                    screen=scr, shape=spec["shape"], tier=spec["tier"], model=spec["model"],
                    upscale=spec["upscale"], split=spec["split"], ai_upscale=spec["ai_upscale"],
                    cancelled=False, cloud=True, proc=None, api_key=api_key,
-                   aspect=aspect, size=size, target=target, price=price, spec=spec)
+                   aspect=aspect, size=size, target=target, price=price, spec=spec,
+                   refs=ref_names, ref_paths=refs)
         self.begin_ui("Sending to Google..." + (f"  [{spec['label']}]" if spec["label"] else ""))
         self.job = job
         threading.Thread(target=self.run_job, args=(job,), daemon=True).start()
@@ -1859,13 +2067,17 @@ class Studio:
         say = lambda msg: self.events.put(("status", msg))
         say("Waiting for Google (usually 10-40 seconds)...")
         try:
-            source = mime = None
+            images = []
             if job["edit_path"]:
-                source = Path(job["edit_path"]).read_bytes()
                 mime = "image/jpeg" if Path(job["edit_path"]).suffix.lower() in (".jpg", ".jpeg") else "image/png"
+                images.append((Path(job["edit_path"]).read_bytes(), mime))
+            refs = job.get("ref_paths") or []
+            count = len(refs) + len(images)
+            for r in refs:
+                images.append((R.jpeg_bytes(r, job["profile"], count), "image/jpeg"))
             picture = C.generate(job["api_key"], job["prompt"], aspect=job["aspect"], size=job["size"],
-                                 image_bytes=source, image_mime=mime or "image/png")
-        except C.CloudError as e:
+                                 images=images)
+        except (C.CloudError, OSError) as e:
             self.events.put(("done", (job, None, str(e))))
             return
         if job["cancelled"]:
@@ -1921,6 +2133,8 @@ class Studio:
                 if line:
                     self.events.put(("line", line))
         code = proc.wait()
+        if job.get("ref_dir"):
+            shutil.rmtree(job["ref_dir"], ignore_errors=True)
         if code == 0 and job.get("t_engine"):
             job["engine_secs"] = time.time() - job["t_engine"]
         if job["cancelled"]:
@@ -2039,7 +2253,7 @@ class Studio:
         self.progress["value"] = 100
         if job.get("engine_secs") and not job.get("fix"):
             learn_speed(job["model"], job["engine_secs"], job["w"], job["h"],
-                        bool(spec.get("editing")) and not spec.get("mask"))
+                        bool(spec.get("editing")) and not spec.get("mask"), job.get("ref_px", 0))
         if not job.get("cloud"):     # cloud pictures have no seed to reuse
             self.settings.update(last_seed=job["seed"], last_w=job["w"], last_h=job["h"],
                                  last_shape=job["shape"], last_tier=job["tier"], last_model=job["model"])
