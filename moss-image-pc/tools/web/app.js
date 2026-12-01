@@ -82,6 +82,8 @@ async function withConfirm(path, params) {
 async function loadOptions() {
   S.opts = await api('/api/options');
   const o = S.opts;
+  $('wall-link').hidden = !o.wall;            // another port on this same address, with the same sign-in
+  if (o.wall) $('wall-link').href = `${location.protocol}//${location.hostname}:${o.wall}/`;
   const model = $('model'); model.textContent = '';
   for (const m of o.models) {
     model.append(el('option', { value: m.key, disabled: !m.available },

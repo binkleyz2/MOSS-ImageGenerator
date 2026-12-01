@@ -1055,9 +1055,17 @@ def open_advanced(app):
 
 # ---------------- gallery ----------------
 
+_index_lock = threading.Lock()
+
+
 def gallery_items(folder):
-    """Pictures in the output folder, newest first, with their prompt and model (cached in .thumbs\\index.json)."""
-    folder = Path(folder)
+    """Pictures in the output folder, newest first, with their prompt, model and size (cached in
+    .thumbs\\index.json). The gallery, phones and the picture wall can all ask at once."""
+    with _index_lock:
+        return _gallery_items(Path(folder))
+
+
+def _gallery_items(folder):
     thumbs = folder / ".thumbs"
     thumbs.mkdir(exist_ok=True)
     try:
@@ -1066,25 +1074,35 @@ def gallery_items(folder):
         index = {}
     files = [p for p in folder.iterdir() if p.suffix.lower() in (".png", ".jpg", ".jpeg")
              and "_part" not in p.stem and not p.name.endswith((".engine.png", ".tmp.png"))]
-    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-    items, changed = [], False
+    times = {}
     for p in files:
-        key, mtime = p.name, p.stat().st_mtime
+        try:
+            times[p] = p.stat().st_mtime
+        except OSError:                          # deleted just now
+            pass
+    items, changed = [], False
+    for p in sorted(times, key=times.get, reverse=True):
+        key, mtime = p.name, times[p]
         entry = index.get(key)
-        if not entry or entry.get("mtime") != mtime:
+        if not entry or entry.get("mtime") != mtime or not entry.get("w"):
             try:
+                with Image.open(p) as im:
+                    w, h = im.size
                 meta = M.read(p)
             except Exception:
-                meta = {}
+                w, h, meta = 0, 0, {}
             settings = meta.get("settings", "")
             model = next((v["name"] for v in G().PROFILES.values() if f"model {v['name']}" in settings), "")
-            entry = dict(mtime=mtime, prompt=meta.get("comment", ""), title=meta.get("title", ""), model=model)
+            entry = dict(mtime=mtime, prompt=meta.get("comment", ""), title=meta.get("title", ""), model=model,
+                         w=w, h=h)
+            changed = changed or index.get(key) != entry
             index[key] = entry
-            changed = True
         items.append(dict(path=p, **entry))
     if changed:
         try:
-            (thumbs / "index.json").write_text(json.dumps(index), encoding="utf-8")
+            tmp = thumbs / f"index.{os.getpid()}.tmp"
+            tmp.write_text(json.dumps(index), encoding="utf-8")
+            os.replace(tmp, thumbs / "index.json")
         except OSError:
             pass
     return items
@@ -1416,6 +1434,7 @@ def phone_urls(server):
 
 def open_remote(app):
     import moss_remote as R
+    from moss_wall import PORT as WALL_PORT
     cfg = dict(enabled=False, scope="network", port=8780, https=False, https_name="")
     cfg.update(app.settings.get("remote", {}))
     win, f = app.make_window("Phone access")
@@ -1579,7 +1598,9 @@ def open_remote(app):
             return
         secure = bool(server.tls) and server.host != "127.0.0.1"
         where.configure(text=f"On{', with HTTPS' if secure else ''}. Open this on your phone (and add it to the "
-                        "home screen for an app icon):\n  " + "\n  ".join(phone_urls(server)))
+                        "home screen for an app icon):\n  " + "\n  ".join(phone_urls(server)) +
+                        ("\nPicture wall (same password):\n  " + "\n  ".join(wall_urls(app)) if wall_urls(app)
+                         else ""))
         tip.configure(text=(
             ("If Windows asks whether to allow network access, allow it on private networks. " if P.IS_WIN else
              "If macOS asks whether to accept incoming network connections, click Allow. ")
@@ -1630,6 +1651,10 @@ def open_remote(app):
         if new["enabled"] and not new.get("digest"):
             messagebox.showinfo("Phone access", "Set a password first.", parent=win)
             return
+        if new["enabled"] and new["port"] == WALL_PORT:
+            messagebox.showinfo("Phone access", f"The picture wall uses port {WALL_PORT}. Choose another one.",
+                                parent=win)
+            return
         host = name.get().strip().lower().rstrip(".")
         new["https_name"] = host
         if new["https"]:
@@ -1678,6 +1703,7 @@ def open_remote(app):
             start_remote(app) if new["enabled"] else stop_remote(app)
         except OSError as e:
             messagebox.showerror("Phone access", f"Couldn't start: {e}\n\nIs the port already in use?", parent=win)
+        sync_wall(app)
         if new["https"]:
             watch_certificate(app)
         current = current_info
@@ -1700,12 +1726,83 @@ def open_remote(app):
     show_where()
 
 
+# ---------------- the picture wall website ----------------
+
+def sync_wall(app):
+    """Keep the picture wall running: start it, restart it if it stopped, and let other devices connect only while
+    phone access does. Window thread, every few seconds and when phone access changes."""
+    import moss_phone
+    import moss_wall as W
+    remote = getattr(app, "remote_server", None)
+    host = "0.0.0.0" if remote and remote.host == "0.0.0.0" else "127.0.0.1"
+    if app.wall is None:
+        app.wall = W.Wall(app)
+        app.wall.folder = app.wall_folder = Path(app.out_dir.get().strip() or G().DEFAULT_OUT)
+    folder = Path(app.out_dir.get().strip() or G().DEFAULT_OUT)
+    if folder == app.wall_folder:            # the same as last time, so it isn't still being typed
+        app.wall.folder = folder
+    app.wall_folder = folder
+    server = app.wall_server
+    if server and server.host == host and server.alive():
+        return
+    stop_wall(app)
+    server = W.WallServer(app.wall, host, moss_phone.web_dir(), lambda: getattr(app, "remote_server", None))
+    try:
+        server.start()
+    except OSError as e:
+        if not app.wall_error and not app.job:         # say it once, and keep trying
+            app.status.configure(text=f"The picture wall is waiting for port {W.PORT}, which another program (or "
+                                      "another copy of this app) is using.")
+        app.wall_error = str(e)
+        return
+    if app.wall_error and not app.job:
+        app.status.configure(text="The picture wall is on.")
+    app.wall_server, app.wall_error = server, ""
+
+
+def stop_wall(app):
+    server, app.wall_server = app.wall_server, None
+    if server:
+        try:
+            server.stop()
+        except Exception:
+            pass
+
+
+def wall_urls(app):
+    """Where other devices can open the picture wall (empty if they can't)."""
+    server, remote = app.wall_server, getattr(app, "remote_server", None)
+    if not server or not remote or server.host == "127.0.0.1":
+        return []
+    if remote.tls:
+        return [f"https://{remote.tls['name']}:{server.port}/"]
+    return [f"http://{a}:{server.port}/" for a in local_addresses()]
+
+
+def open_wall(app):
+    import webbrowser
+    import moss_wall as W
+    sync_wall(app)
+    if not app.wall_server:
+        messagebox.showinfo("Picture wall", f"The picture wall can't start, because port {W.PORT} is being used by "
+                            "another program (or another copy of this app). Close it, and the wall starts by itself "
+                            f"a few seconds later.\n\n{app.wall_error}")
+        return
+    webbrowser.open(f"http://127.0.0.1:{W.PORT}/")
+    urls = wall_urls(app)
+    if not app.job:
+        app.status.configure(text="Picture wall opened. " + (
+            f"Other devices: {' or '.join(urls)} (phone access password)" if urls else
+            "To see it on other devices too, turn on phone access."))
+
+
 # ---------------- the "More" menu ----------------
 
 def more_menu(app, widget):
     menu = tk.Menu(app.root, tearoff=0)
     menu.add_command(label="Gallery...", command=lambda: open_gallery(app))
     menu.add_command(label="Photos from phones...", command=lambda: open_gallery(app, phone=True))
+    menu.add_command(label="Picture wall (website)", command=lambda: open_wall(app))
     menu.add_command(label=f"Queue ({len(app.queue)} waiting)...", command=lambda: open_queue_window(app))
     menu.add_command(label="Advanced settings...", command=lambda: open_advanced(app))
     menu.add_separator()

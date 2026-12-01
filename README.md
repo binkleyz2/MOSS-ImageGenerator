@@ -31,6 +31,7 @@ MOSS Image Studio is a desktop app for the open [MOSS-Image](https://github.com/
 - **Wallpaper of the day.** Optionally makes a fresh wallpaper every morning from your prompts, varied by the prompt enhancer, and sets it. It's off until you turn it on.
 - **AI upscaling.** Real-ESRGAN makes screen panoramas sharp instead of soft when they're enlarged to full resolution. **Upscale** also makes a 2x or 4x copy of any picture.
 - **Gallery.** Browse everything you've made, search by prompt, filter by model. Right-click a picture to reuse its settings, edit it, describe it or open it. New pictures appear by themselves within a few seconds, even ones made by wallpaper of the day or phone access. It also lists the photos sent from phones.
+- **Picture wall (new in 1.13).** A website with all your pictures in one continuous wall, always on while the app is open, at `http://127.0.0.1:19123/`. Click a picture for its own page, with its prompt, settings and other pictures from the same prompt. It only shows pictures: nothing can be changed through it. Other devices can open it while phone access is on, with the same password.
 - **Improve a prompt.** Turns a short idea into a detailed prompt, locally (Qwen 3.5) or with Gemini.
 - **Queue, variations and compare.** Queue several pictures to run one after another, make 4 variations with different seeds, or **compare models** with the same prompt side by side.
 - **Paint to edit.** In Edit mode, paint over just the area to change and describe what goes there. Everything you didn't paint is kept pixel for pixel, so text and details there can't change.
@@ -260,6 +261,18 @@ Keep the same picture size when you make it.
 
 Put LoRA `.safetensors` files in `models\loras\styles`, and only use a LoRA with the model it was made for.
 
+**To see everything on the picture wall**, click **More ▾ > Picture wall (website)**, or open `http://127.0.0.1:19123/` in a browser on this PC:
+- Scroll, and more pictures keep loading. Very wide pictures cover several columns; some pictures are cropped a little so they fit together. **−** and **+** change the size.
+- Search by prompt, model or name; show the newest or oldest first, or shuffle; and switch between the pictures made here and the photos sent from phones.
+- Click a picture to open it. Its page has its own address, its prompt and settings, **Copy prompt**, **Full size** and **Download**, and a strip of other pictures made from the same prompt. Use the arrow keys (or swipe) to move through the wall, and Esc to go back.
+- New pictures appear within about 15 seconds. If you've scrolled down, a **New pictures** button appears instead, so nothing moves while you look.
+
+The wall is on whenever the app's window is open or minimized, even with phone access off, and it stops when you close the app. If another program is using port 19123, the status line says so, and the wall starts by itself once the port is free.
+
+Who can see it:
+- **On this PC**, any browser can, without a password. That includes other people signed in to this PC.
+- **Other devices** can only while phone access is on and set to *Phones on my network or WireGuard can connect*. They use the phone access password, and your certificate if HTTPS is on: `https://<name>:19123/`, or `http://<this PC's address>:19123/` without HTTPS. Signing in to the phone app or the wall signs you in to both, and the phone app's **Gallery** has a link to the wall. If you allow phone access through a firewall by port, allow 19123 too. Like phone access, it isn't meant for the open internet.
+
 **To use it from your phone or tablet:**
 
 1. Open **More ▾ > Phone access**, set a password (8 characters or more), choose *Phones on my network or WireGuard can connect*, tick **Turn on phone access** and click **Save**.
@@ -397,7 +410,8 @@ It makes one small picture through the app and writes `selftest-result.json`.
 | `moss-image-pc/tools/mac_setup.py`, `download_models.py` | Mac engines, app and self-check; model downloads |
 | `moss-image-pc/tools/moss_remote.py` | The phone web server: sign-in, sessions, HTTPS certificates, files and the JSON API's routes |
 | `moss-image-pc/tools/moss_phone.py` | Everything the phone app can see and do, run against the open window |
-| `moss-image-pc/tools/web/` | The phone app itself (HTML, CSS, JavaScript and home-screen icons) |
+| `moss-image-pc/tools/moss_wall.py` | The picture wall website's server (it can only show pictures) |
+| `moss-image-pc/tools/web/` | The phone app and the picture wall (HTML, CSS, JavaScript and home-screen icons) |
 | `moss-image-pc/tools/moss_cloud.py` | Nano Banana: Google Gemini API requests and the encrypted API key |
 | `moss-image-pc/tools/moss_meta.py` | Reads and writes picture details (EXIF / XMP / PNG text) |
 | `moss-image-pc/tools/prompt_info.py` | Token counter and prompt `.txt` writer used by the launcher |

@@ -38,7 +38,7 @@ import moss_refs as R
 import moss_updates as U
 import moss_extras as X
 
-__version__ = "1.12.0"
+__version__ = "1.13.0"
 FROZEN = getattr(sys, "frozen", False)          # True when running as the packaged .exe
 RESOURCES = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))   # bundled icon
 
@@ -716,6 +716,8 @@ class Studio:
         self.queue_done = []           # (request, file or None, error or None), newest last
         self.groups = {}               # compare/variation groups: id -> dict(total, results)
         self.spins = []
+        self.wall = self.wall_server = self.wall_folder = None      # the picture wall website
+        self.wall_error = ""
 
         root.title("MOSS Image Studio")
         root.geometry(self.settings.get("geometry", "1360x900"))
@@ -746,6 +748,7 @@ class Studio:
         if check:
             self.root.after(400, self.check_install)
             self.root.after(800, self.autostart_remote)
+            self.root.after(900, self.keep_wall)
             self.root.after(5000, self.quiet_update_check)
             U.remove_old_app()
 
@@ -775,6 +778,14 @@ class Studio:
                 self.status.configure(text=f"Phone access couldn't start: {e}")
             if self.settings["remote"].get("https"):
                 X.watch_certificate(self)       # picks up a renewed certificate; warns before it runs out
+
+    def keep_wall(self):
+        """The picture wall website stays on as long as the app is open."""
+        try:
+            X.sync_wall(self)
+        except Exception as e:
+            self.wall_error = str(e)
+        self.root.after(5000, self.keep_wall)
 
     # ---------------- install check ----------------
     @property
@@ -3046,6 +3057,7 @@ class Studio:
         if self.job and not messagebox.askyesno("MOSS Image Studio", "A picture is still being made. Stop it and close?"):
             return
         self.cancel()
+        X.stop_wall(self)
         X.stop_remote(self)
         self.save_settings()
         self.root.destroy()

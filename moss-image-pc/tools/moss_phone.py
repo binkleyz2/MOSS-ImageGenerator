@@ -30,6 +30,9 @@ from moss_remote import ApiError
 UPLOADS = "uploads"                         # photos sent from a phone, inside the output folder
 PHOTO_PIXELS = 16_000_000                   # photos added to keep (iPhones can't redraw bigger ones than this)
 PICTURE_NAME = re.compile(r"^(?:uploads/)?[^/\\:*?\"<>|\x00-\x1f]+\.(?:png|jpe?g)$", re.I)
+# Smaller copies, kept in .thumbs: longest side, the letter in the file name, JPEG quality
+COPIES = {"thumb": (420, "m", 85), "wall": (960, "w", 86), "view": (1800, "v", 88), "large": (2880, "l", 90)}
+_making_copies = threading.BoundedSemaphore(3)      # a wall asks for many at once; leave the computer some room
 MAX_COUNT = 8
 _ids = itertools.count(1)
 
@@ -65,14 +68,116 @@ def price_for(spec):
     return C.PRICE_USD[C.size_for_pixels(pixels)]
 
 
-class Bridge:
+class Pictures:
+    """Finds and reads pictures. It can't change anything (the picture wall website uses only this)."""
+
     def __init__(self, app):
         self.app = app
-        self.snapshot = {}
         self.folder = Path(G().DEFAULT_OUT)
+
+    def name_of(self, path):
+        """The name the phone uses for a picture: its file name, or uploads/<name>."""
+        path = Path(path)
+        try:
+            rel = path.resolve().relative_to(self.folder.resolve())
+        except ValueError:
+            return None
+        parts = rel.parts
+        if len(parts) == 1:
+            return parts[0]
+        if len(parts) == 2 and parts[0] == UPLOADS:
+            return f"{UPLOADS}/{parts[1]}"
+        return None
+
+    def resolve(self, name):
+        """A picture the phone may use: in the output folder (top level) or its uploads folder."""
+        if not isinstance(name, str) or not PICTURE_NAME.match(name) or ".." in name:
+            return None
+        path = self.folder / Path(name)
+        return path if path.is_file() else None
+
+    def need(self, name):
+        path = self.resolve(name)
+        if not path:
+            raise ApiError("That picture isn't on the computer any more.", 404)
+        return path
+
+    def search(self, q="", where=""):
+        """Pictures made here (or with where="phone", the photos sent from phones) with all of q's words, newest
+        first."""
+        folder = self.folder / UPLOADS if where == "phone" else self.folder
+        if not folder.exists():
+            return []
+        items = X().gallery_items(folder)
+        words = q.lower().split()
+        return [it for it in items if all(w in (it["prompt"] + " " + it["title"] + " " + it["model"] + " " +
+                                                it["path"].name).lower() for w in words)]
+
+    def info(self, name):
+        path = self.need(name)
+        gm = G()
+        try:
+            meta = M.read(path)
+        except Exception:
+            meta = {}
+        try:
+            prompt, w, h, seed, model = self.app.settings_from(path)
+        except Exception:
+            prompt, w, h, seed, model = meta.get("comment", ""), None, None, None, None
+        with Image.open(path) as im:
+            size = im.size
+        shape, tier = "", None
+        if w and h:
+            for a, sizes in gm.ASPECTS.items():
+                for t, s in enumerate(sizes):
+                    if s == (w, h):
+                        shape, tier = a, t
+            m = re.search(r"_screens?(\d+)x(\d+)", path.name)
+            if m and not shape:
+                for label, o in getattr(self.app, "screen_opts", {}).items():
+                    if (o["W"], o["H"]) == (int(m.group(1)), int(m.group(2))):
+                        for t in range(len(gm.TIERS)):
+                            if gm.fit_size(o["W"], o["H"], gm.TIER_PIXELS[t],
+                                           align=gm.PROFILES.get(model or "moss", gm.PROFILES["moss"])["align"]) == (w, h):
+                                shape, tier = label, t
+        parts = X().screen_parts(path)
+        return dict(name=self.name_of(path), file=path.name, title=meta.get("title", ""), prompt=prompt or "",
+                    settings=meta.get("settings", ""), tags=meta.get("tags", []), date=meta.get("date_taken", ""),
+                    authors=meta.get("authors", ""), width=size[0], height=size[1],
+                    bytes=path.stat().st_size, mtime=int(path.stat().st_mtime),
+                    reuse=dict(model=model, w=w, h=h, seed=seed, shape=shape, tier=tier),
+                    words=D.quoted_text(prompt or ""), screen_parts=sorted(parts))
+
+    def picture(self, name, kind):
+        """The file to send: the picture itself ("full"), or a smaller copy (see COPIES)."""
+        path = self.resolve(name)
+        if not path:
+            return None
+        if kind == "full":
+            return path
+        size, tag, quality = COPIES[kind]
+        cache = path.parent / ".thumbs" / f"{path.stem}.{tag}.jpg"
+        try:
+            if not cache.exists() or cache.stat().st_mtime < path.stat().st_mtime:
+                cache.parent.mkdir(exist_ok=True)
+                with _making_copies, Image.open(path) as im:
+                    im.draft("RGB", (size * 2, size * 2))
+                    im = im.convert("RGB")
+                    im.thumbnail((size, size), Image.Resampling.LANCZOS)
+                    tmp = cache.with_suffix(f".{secrets.token_hex(3)}.tmp")
+                    im.save(tmp, "JPEG", quality=quality)
+                    tmp.replace(cache)
+        except OSError:
+            return path
+        return cache
+
+
+class Bridge(Pictures):
+    def __init__(self, app):
+        super().__init__(app)
+        self.snapshot = {}
         self.tasks = {}                    # id -> task dict
         self.lock = threading.Lock()
-        self.gallery_lock = threading.Lock()
         self.last_tick = 0.0
         self.pending_start = False         # start the queue once the graphics card is free again
 
@@ -141,33 +246,6 @@ class Bridge:
         except Exception:
             pass
 
-    def name_of(self, path):
-        """The name the phone uses for a picture: its file name, or uploads/<name>."""
-        path = Path(path)
-        try:
-            rel = path.resolve().relative_to(self.folder.resolve())
-        except ValueError:
-            return None
-        parts = rel.parts
-        if len(parts) == 1:
-            return parts[0]
-        if len(parts) == 2 and parts[0] == UPLOADS:
-            return f"{UPLOADS}/{parts[1]}"
-        return None
-
-    def resolve(self, name):
-        """A picture the phone may use: in the output folder (top level) or its uploads folder."""
-        if not isinstance(name, str) or not PICTURE_NAME.match(name) or ".." in name:
-            return None
-        path = self.folder / Path(name)
-        return path if path.is_file() else None
-
-    def need(self, name):
-        path = self.resolve(name)
-        if not path:
-            raise ApiError("That picture isn't on the computer any more.", 404)
-        return path
-
     # ---------------- reading ----------------
     def state(self):
         with self.lock:
@@ -207,6 +285,7 @@ class Bridge:
                 upscaler=gm.UPSCALER.exists(), fixer=bool(D.text_reader(gm.ROOT) and gm.fixer_profile()),
                 fixer_name=gm.PROFILES[gm.fixer_profile()]["name"] if gm.fixer_profile() else "",
                 text_check=bool(app.settings.get("text_check", True)), cloud_key=has_key,
+                wall=app.wall_server.port if app.wall_server else 0,
                 pc=dict(name=platform.node(), os=P.OS_NAME, version=gm.__version__,
                         screens=[dict(name=s["name"], w=s["w"], h=s["h"]) for s in app.screens]),
                 limits=dict(max_pixels=gm.MAX_PIXELS, photo_pixels=PHOTO_PIXELS, max_side=gm.MAX_SIDE, count=MAX_COUNT, refs=R.MOST))
@@ -252,79 +331,13 @@ class Bridge:
 
     def gallery(self, q, offset, limit, where=""):
         """Pictures made here or, with where="phone", the photos sent from phones."""
-        folder = self.folder / UPLOADS if where == "phone" else self.folder
-        if not folder.exists():
-            return dict(items=[], total=0)
-        with self.gallery_lock:
-            items = X().gallery_items(folder)
-        words = [w for w in q.lower().split() if w]
-        if words:
-            items = [it for it in items if all(w in (it["prompt"] + " " + it["title"] + " " + it["model"] + " " +
-                                                     it["path"].name).lower() for w in words)]
+        items = self.search(q, where)
         limit = clamp(limit, 1, 200, default=60)
         offset = clamp(offset, 0, 10**7, default=0)
         page = items[offset:offset + limit]
         return dict(total=len(items), offset=offset,
                     items=[dict(name=self.name_of(it["path"]), prompt=it["prompt"][:400], title=it["title"],
                                 model=it["model"], mtime=int(it["mtime"])) for it in page])
-
-    def info(self, name):
-        path = self.need(name)
-        gm = G()
-        try:
-            meta = M.read(path)
-        except Exception:
-            meta = {}
-        try:
-            prompt, w, h, seed, model = self.app.settings_from(path)
-        except Exception:
-            prompt, w, h, seed, model = meta.get("comment", ""), None, None, None, None
-        with Image.open(path) as im:
-            size = im.size
-        shape, tier = "", None
-        if w and h:
-            for a, sizes in gm.ASPECTS.items():
-                for t, s in enumerate(sizes):
-                    if s == (w, h):
-                        shape, tier = a, t
-            m = re.search(r"_screens?(\d+)x(\d+)", path.name)
-            if m and not shape:
-                for label, o in getattr(self.app, "screen_opts", {}).items():
-                    if (o["W"], o["H"]) == (int(m.group(1)), int(m.group(2))):
-                        for t in range(len(gm.TIERS)):
-                            if gm.fit_size(o["W"], o["H"], gm.TIER_PIXELS[t],
-                                           align=gm.PROFILES.get(model or "moss", gm.PROFILES["moss"])["align"]) == (w, h):
-                                shape, tier = label, t
-        parts = X().screen_parts(path)
-        return dict(name=self.name_of(path), file=path.name, title=meta.get("title", ""), prompt=prompt or "",
-                    settings=meta.get("settings", ""), tags=meta.get("tags", []), date=meta.get("date_taken", ""),
-                    authors=meta.get("authors", ""), width=size[0], height=size[1],
-                    bytes=path.stat().st_size, mtime=int(path.stat().st_mtime),
-                    reuse=dict(model=model, w=w, h=h, seed=seed, shape=shape, tier=tier),
-                    words=D.quoted_text(prompt or ""), screen_parts=sorted(parts))
-
-    def picture(self, name, kind):
-        """The file to send: the picture itself, a phone-sized copy (view) or a thumbnail."""
-        path = self.resolve(name)
-        if not path:
-            return None
-        if kind == "full":
-            return path
-        size, tag = (1800, "v") if kind == "view" else (420, "m")
-        cache = path.parent / ".thumbs" / f"{path.stem}.{tag}.jpg"
-        try:
-            if not cache.exists() or cache.stat().st_mtime < path.stat().st_mtime:
-                cache.parent.mkdir(exist_ok=True)
-                with Image.open(path) as im:
-                    im.draft("RGB", (size * 2, size * 2))
-                    im = im.convert("RGB")
-                    im.thumbnail((size, size), Image.Resampling.LANCZOS)
-                    tmp = cache.with_suffix(f".{secrets.token_hex(3)}.tmp")
-                    im.save(tmp, "JPEG", quality=85 if kind == "thumb" else 88)
-                    tmp.replace(cache)
-        except OSError:
-            return path
-        return cache
 
     # ---------------- sizes ----------------
     def new_size(self, key, q):

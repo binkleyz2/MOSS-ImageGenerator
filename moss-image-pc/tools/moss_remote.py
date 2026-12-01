@@ -340,7 +340,7 @@ class _Handler(BaseHTTPRequestHandler):
         return cookie["moss_session"].value if "moss_session" in cookie else None
 
     def _body(self, limit):
-        length = int(self.headers.get("Content-Length") or 0)
+        length = max(0, int(self.headers.get("Content-Length") or 0))
         if length > limit:
             # read and drop it so the connection stays usable, then refuse
             remaining = length
@@ -371,6 +371,30 @@ class _Handler(BaseHTTPRequestHandler):
             headers["Content-Disposition"] = f'attachment; filename="{safe}"'
         return self._send(200, path.read_bytes(), ctype, headers, cache=cache)
 
+    # ---- sign-in (shared with the picture wall) ----
+    def _login_page(self, code=200, msg=""):
+        return self._send(code, LOGIN.format(msg=msg))
+
+    def _sign_in(self, auth, home="/"):
+        """Check the password sent by the sign-in page; auth is the RemoteServer that has it and the sessions."""
+        body = self._body(10_000)
+        ip = self.client_address[0]
+        if auth.too_many_failures(ip):
+            return self._login_page(429, "Too many tries. Wait 10 minutes.")
+        password = parse_qs(body.decode("utf-8", "replace")).get("password", [""])[0]
+        if not check_password(password, auth.salt, auth.digest):
+            auth.failed(ip)
+            time.sleep(1)
+            return self._login_page(401, "Wrong password.")
+        token, _ = auth.new_session()
+        return self._send(303, "", headers={"Location": home,
+                                            "Set-Cookie": self._cookie(token, SESSION_DAYS * 86400)})
+
+    def _sign_out(self, auth):
+        self._body(10_000)
+        auth.end_session(self._token())
+        return self._send(303, "", headers={"Location": "/", "Set-Cookie": self._cookie("", 0)})
+
     # ---- routes ----
     def do_HEAD(self):
         self.do_GET()
@@ -398,7 +422,7 @@ class _Handler(BaseHTTPRequestHandler):
         sess = app.session(self._token())
         if url.path in ("/", "/index.html"):
             if not sess:
-                return self._send(200, LOGIN.format(msg=""))
+                return self._login_page()
             page = (app.web_dir / "index.html").read_text(encoding="utf-8").replace("{{csrf}}", sess[0])
             return self._send(200, page)
         if not sess:
@@ -445,23 +469,10 @@ class _Handler(BaseHTTPRequestHandler):
     def _post(self):
         url = urlparse(self.path)
         app = self.server_app
-        ip = self.client_address[0]
         if url.path == "/login":
-            body = self._body(10_000)
-            if app.too_many_failures(ip):
-                return self._send(429, LOGIN.format(msg="Too many tries. Wait 10 minutes."))
-            password = parse_qs(body.decode("utf-8", "replace")).get("password", [""])[0]
-            if not check_password(password, app.salt, app.digest):
-                app.failed(ip)
-                time.sleep(1)
-                return self._send(401, LOGIN.format(msg="Wrong password."))
-            token, _ = app.new_session()
-            return self._send(303, "", headers={"Location": "/",
-                                                "Set-Cookie": self._cookie(token, SESSION_DAYS * 86400)})
+            return self._sign_in(app)
         if url.path == "/logout":
-            self._body(10_000)
-            app.end_session(self._token())
-            return self._send(303, "", headers={"Location": "/", "Set-Cookie": self._cookie("", 0)})
+            return self._sign_out(app)
         sess = app.session(self._token())
         if not sess:
             self._body(MAX_UPLOAD)

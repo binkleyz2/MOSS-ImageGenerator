@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0f1013" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f4f4f2" media="(prefers-color-scheme: light)">
+<title>Picture wall</title>
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/wall.css">
+</head>
+<body data-here="{{here}}">
+
+<div id="page">
+  <header class="bar">
+    <a class="brand" href="/" id="home"><img src="/icon-192.png" alt=""><span>Picture wall</span></a>
+    <input type="search" id="q" placeholder="Search prompts, models and names" aria-label="Search" autocomplete="off">
+    <div class="tools">
+      <select id="where" aria-label="Which pictures">
+        <option value="">Made here</option>
+        <option value="phone">Photos from phones</option>
+      </select>
+      <select id="order" aria-label="Order">
+        <option value="new">Newest</option>
+        <option value="old">Oldest</option>
+        <option value="shuffle">Shuffle</option>
+      </select>
+      <div class="size" role="group" aria-label="Picture size">
+        <button type="button" id="smaller" aria-label="Smaller pictures">&minus;</button>
+        <button type="button" id="bigger" aria-label="Bigger pictures">+</button>
+      </div>
+      <form method="post" action="/logout" id="signout" hidden><button>Sign out</button></form>
+    </div>
+  </header>
+  <main>
+    <div id="wall"></div>
+    <p id="note" role="status"></p>
+  </main>
+</div>
+<button type="button" id="fresh" hidden>New pictures &uarr;</button>
+
+<div id="viewer" role="dialog" aria-modal="true" aria-label="Picture" tabindex="-1" hidden>
+  <div class="stage" id="stage">
+    <img id="big" alt="">
+    <button type="button" class="round close" id="close" aria-label="Back to the wall">&times;</button>
+    <button type="button" class="round prev" id="prev" aria-label="Previous picture">&lsaquo;</button>
+    <button type="button" class="round next" id="next" aria-label="Next picture">&rsaquo;</button>
+  </div>
+  <aside class="side">
+    <div class="about">
+      <h1 id="v-title"></h1>
+      <p class="when"><time id="v-when"></time></p>
+      <p id="v-prompt"></p>
+      <ul class="chips" id="v-chips"></ul>
+      <p class="more" id="v-more"></p>
+      <div class="actions">
+        <button type="button" id="copy">Copy prompt</button>
+        <a id="open" target="_blank" rel="noopener">Full size</a>
+        <a id="download">Download</a>
+      </div>
+      <p class="error" id="v-error" role="status"></p>
+    </div>
+    <nav class="same" id="same" aria-label="Pictures from the same prompt" hidden></nav>
+  </aside>
+</div>
+
+<script src="/wall.js"></script>
+</body>
+</html>

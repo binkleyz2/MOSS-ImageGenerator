@@ -97,6 +97,7 @@ textarea:focus, select:focus, input:focus { border-color: var(--accent); box-sha
 .big { min-height: 52px; font-size: 1.05rem }
 .link { background: none; border: 0; padding: 6px 0; color: var(--accent); font-size: .92rem; cursor: pointer }
 .link.strong { font-weight: 600 }
+.wall-link { display: block; text-align: center; text-decoration: none; padding: 10px }
 .icon-btn { background: none; border: 0; font-size: 1.4rem; width: 44px; height: 44px; color: inherit; cursor: pointer }
 .row-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px }
 .go-wrap { position: sticky; bottom: calc(var(--nav-h) + var(--bottom) + 8px); margin-top: 18px; z-index: 5 }
