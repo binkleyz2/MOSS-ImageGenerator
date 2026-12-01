@@ -8,7 +8,7 @@ const S = {
   source: null,            // picture to edit: {name, w, h}
   refs: [],                // reference pictures: [{name}], picture 1, 2... in the prompt
   strokes: [],             // painted area, in 0..1 picture coordinates
-  gallery: { items: [], total: 0, q: '', loaded: false, busy: false },
+  gallery: { items: [], total: 0, q: '', where: '', loaded: false, busy: false, again: false },
   viewer: { names: [], i: 0, info: null },
   picking: false,          // choosing from the gallery: 'source' or 'ref'
   lastDone: null, online: true,
@@ -217,10 +217,11 @@ function renderRefs() {
 
 function addRef(name) {
   const most = (S.opts && S.opts.limits.refs) || 6;
-  if (S.refs.some((r) => r.name === name)) { toast('That picture is already a reference.'); return; }
-  if (S.refs.length >= most) { toast(`That's the most: ${most} reference pictures.`, true); return; }
+  if (S.refs.some((r) => r.name === name)) { toast('That picture is already a reference.'); return false; }
+  if (S.refs.length >= most) { toast(`That's the most: ${most} reference pictures.`, true); return false; }
   S.refs.push({ name });
   updateMode();
+  return true;
 }
 
 function updateGo() {
@@ -309,17 +310,68 @@ function drawThumbMask() {
   box.append(c);
 }
 
-async function uploadPhoto(file) {
-  toast('Sending the photo to the computer...', false, 60000);
-  const blob = await shrinkPhoto(file);
-  const r = await api('/api/upload', blob, blob.type || 'image/jpeg');
+// keep: a photo to have on the computer, near full size. Otherwise it's only for an edit, reference or description.
+async function uploadPhoto(file, keep, which) {
+  toast(which ? `Sending photo ${which} to the computer...` : 'Sending the photo to the computer...', false, 120000);
+  const blob = await shrinkPhoto(file, keep);
+  const r = await api('/api/upload' + (keep ? '?keep=1' : ''), blob, blob.type || 'image/jpeg');
   $('toast').hidden = true;
   return r;
 }
 
-// Phones take big photos (and iPhones use HEIC): redraw it here as a JPEG no bigger than the largest picture.
-async function shrinkPhoto(file) {
-  const maxPixels = (S.opts && S.opts.limits.max_pixels) || 4953600;
+async function addPhotos(files) {
+  const sent = []; let problem = '';
+  for (let i = 0; i < files.length && !problem; i++) {
+    try { sent.push(await uploadPhoto(files[i], true, files.length > 1 ? `${i + 1} of ${files.length}` : '')); }
+    catch (err) { problem = err.message; }
+  }
+  if (problem) toast(problem, true, 8000);
+  if (!sent.length) return;
+  if (S.tab === 'gallery' || sent.length > 1) { showWhere('phone'); showTab('gallery'); }
+  else if (S.gallery.where === 'phone') loadGallery(true);
+  if (sent.length === 1) photoSheet(sent[0]);
+  else if (!problem) toast(`${sent.length} photos are on the computer. Tap one to use it.`, false, 6000);
+}
+
+// What to do with a photo that was just sent. The same actions are in its page in the Gallery.
+function photoSheet(photo) {
+  const o = S.opts || {}, info = { name: photo.name, width: photo.width, height: photo.height, words: [], screen_parts: [] };
+  const opts = [
+    ['Edit it', () => { closeSheet(); editPicture(info); }],
+    ['Use it as a reference picture', () => { closeSheet(); useAsRef(info.name); }],
+  ];
+  if (o.upscaler) opts.push(['Make a bigger copy', () => upscaleSheet(info)]);
+  if (o.fixer) opts.push(['Fix words in it', () => fixSheet(info)]);
+  if (o.describers && o.describers.length) opts.push(['Write a prompt from it', () => describeSheet(info.name)]);
+  opts.push(['Set it as the computer\'s wallpaper', () => wallpaperSheet(info)],
+    ['Show it on the computer', () => { closeSheet(); showOnComputer(info.name); }],
+    ['Just keep it on the computer', () => { closeSheet(); toast('Saved. It\'s in Gallery > Photos from phones.'); }]);
+  openSheet('What should the computer do?',
+    el('div', { class: 'src-row' }, el('div', { class: 'src-thumb' }, el('img', { src: picUrl('view', info.name), alt: '' })),
+      el('p', { class: 'hint' }, `The photo is on the computer (${info.width} x ${info.height}). It stays in Gallery > Photos from phones until you delete it.`)),
+    el('div', { class: 'choice' }, opts.map(([t, fn]) => el('button', { class: 'btn', type: 'button', onclick: fn }, t))));
+}
+
+async function showOnComputer(name) {
+  try { const r = await api('/api/show', { name }); toast(r.message); } catch (e) { toast(e.message, true); }
+}
+
+function editPicture(info) {
+  setMode('edit'); setSource(info.name, info.width, info.height); showTab('create');
+  $('prompt').value = ''; refreshTokens(); $('prompt').focus();
+}
+
+function useAsRef(name) {
+  showTab('create');
+  if (addRef(name)) toast(`Added as picture ${S.refs.length + (S.mode === 'edit' ? 1 : 0)}.`);
+}
+
+// Phones take big photos (and iPhones use HEIC): redraw it here, no bigger than needed, as a JPEG (or a PNG if
+// it's a screenshot to keep).
+async function shrinkPhoto(file, keep) {
+  const limits = (S.opts && S.opts.limits) || {};
+  const maxPixels = (keep ? limits.photo_pixels : limits.max_pixels) || 4953600;
+  const type = keep && file.type === 'image/png' ? 'image/png' : 'image/jpeg';
   let img;
   try {
     img = await createImageBitmap(file, { imageOrientation: 'from-image' });
@@ -334,7 +386,7 @@ async function shrinkPhoto(file) {
   const c = document.createElement('canvas');
   c.width = Math.max(1, Math.round(w0 * k)); c.height = Math.max(1, Math.round(h0 * k));
   c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-  return await new Promise((ok) => c.toBlob((b) => ok(b || file), 'image/jpeg', 0.93));
+  return await new Promise((ok) => c.toBlob((b) => ok(b || file), type, keep ? 0.95 : 0.93));
 }
 
 // ---------------- painting the area to change ----------------
@@ -570,16 +622,23 @@ async function queueAction(action, qid) {
 // ---------------- gallery ----------------
 async function loadGallery(reset) {
   const g = S.gallery;
-  if (g.busy) return;
+  if (g.busy) { if (reset) g.again = true; return; }     // the search or list changed: load again afterwards
   g.busy = true;
   try {
     const offset = reset ? 0 : g.items.length;
-    const r = await api(`/api/gallery?q=${enc(g.q)}&offset=${offset}&limit=60`);
+    const r = await api(`/api/gallery?q=${enc(g.q)}&where=${g.where}&offset=${offset}&limit=60`);
+    if (g.again) return;
     g.items = reset ? r.items : g.items.concat(r.items);
     g.total = r.total; g.loaded = true;
     renderGallery(reset);
   } catch (e) { toast(e.message, true); }
-  finally { g.busy = false; }
+  finally { g.busy = false; if (g.again) { g.again = false; loadGallery(true); } }
+}
+
+function showWhere(where) {
+  S.gallery.where = where;
+  for (const b of document.querySelectorAll('[data-where]')) b.classList.toggle('on', b.dataset.where === where);
+  loadGallery(true);
 }
 
 function renderGallery(reset) {
@@ -591,7 +650,7 @@ function renderGallery(reset) {
     grid.append(el('button', { type: 'button', title: it.prompt, onclick: () => galleryTap(i) },
       el('img', { src: picUrl('thumb', it.name, it.mtime), loading: 'lazy', alt: it.title || '' })));
   });
-  $('g-count').textContent = g.total ? `${g.total} picture${g.total === 1 ? '' : 's'}` + (g.q ? ` matching "${g.q}"` : '') : (g.q ? 'Nothing matches.' : 'No pictures yet.');
+  $('g-count').textContent = g.total ? `${g.total} picture${g.total === 1 ? '' : 's'}` + (g.q ? ` matching "${g.q}"` : '') : (g.q ? 'Nothing matches.' : g.where ? 'No photos sent yet.' : 'No pictures yet.');
   $('g-more').hidden = g.items.length >= g.total;
 }
 
@@ -724,14 +783,13 @@ function setupViewer() {
   };
   $('v-edit').onclick = () => {
     const info = S.viewer.info; if (!info) return;
-    closeViewer(); setMode('edit'); setSource(info.name, info.width, info.height); showTab('create');
-    $('prompt').value = ''; refreshTokens(); $('prompt').focus();
+    closeViewer(); editPicture(info);
   };
   $('v-ref').onclick = () => {
     const info = S.viewer.info; if (!info) return;
-    closeViewer(); showTab('create'); addRef(info.name);
-    toast(`Added as picture ${S.refs.length + (S.mode === 'edit' ? 1 : 0)}.`);
+    closeViewer(); useAsRef(info.name);
   };
+  $('v-show').onclick = () => { const info = S.viewer.info; if (info) showOnComputer(info.name); };
   $('v-upscale').onclick = () => upscaleSheet(S.viewer.info);
   $('v-fix').onclick = () => fixSheet(S.viewer.info);
   $('v-describe').onclick = () => describeSheet(S.viewer.info.name);
@@ -993,6 +1051,8 @@ function wire() {
       try { const r = await uploadPhoto(f); addRef(r.name); } catch (err) { toast(err.message, true, 8000); break; }
     }
   };
+  $('add-file').onchange = (e) => { const files = [...e.target.files]; e.target.value = ''; if (files.length) addPhotos(files); };
+  for (const b of document.querySelectorAll('[data-where]')) b.onclick = () => showWhere(b.dataset.where);
   $('pick-cancel').onclick = () => { S.picking = false; $('pick-banner').hidden = true; showTab('create'); };
   $('src-paint').onclick = openPainter;
   $('now-cancel').onclick = async () => {

@@ -40,6 +40,9 @@
     <button type="button" data-mode="edit">Edit a picture</button>
   </div>
 
+  <label class="btn wide add-photo" for="add-file">Add photos from this phone</label>
+  <input type="file" id="add-file" accept="image/*" multiple hidden>
+
   <div class="card" id="edit-card" hidden>
     <div class="src-row">
       <div class="src-thumb" id="src-thumb"><span>No picture chosen</span></div>
@@ -149,6 +152,11 @@
   <div class="pick-banner" id="pick-banner" hidden>
     <span>Tap the picture to use</span><button type="button" class="link" id="pick-cancel">Cancel</button>
   </div>
+  <div class="seg" id="g-where">
+    <button type="button" data-where="" class="on">Made here</button>
+    <button type="button" data-where="phone">Photos from phones</button>
+  </div>
+  <label class="btn wide add-photo" for="add-file">Add photos from this phone</label>
   <input type="search" id="g-search" placeholder="Search prompts and models" autocomplete="off">
   <p class="hint" id="g-count"></p>
   <div class="grid" id="grid"></div>
@@ -206,6 +214,7 @@
         <button type="button" class="btn" id="v-upscale">Bigger copy</button>
         <button type="button" class="btn" id="v-fix">Fix words</button>
         <button type="button" class="btn" id="v-describe">Prompt from it</button>
+        <button type="button" class="btn" id="v-show">Show on the computer</button>
         <button type="button" class="btn" id="v-wallpaper">Set as wallpaper</button>
         <button type="button" class="btn danger" id="v-delete">Delete</button>
       </div>

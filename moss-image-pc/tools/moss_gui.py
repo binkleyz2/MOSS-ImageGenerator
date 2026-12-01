@@ -7,6 +7,7 @@ Start it with the "MOSS Image Studio" shortcut (or app), or:
 It runs the image engine in bin (sd-cli) with the models in models.
 """
 import ctypes
+import io
 import itertools
 import json
 import os
@@ -23,7 +24,7 @@ from datetime import datetime
 from pathlib import Path
 
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, font as tkfont, messagebox, ttk
 
 from PIL import Image, ImageFilter, ImageTk
 Image.MAX_IMAGE_PIXELS = 250_000_000      # big AI-upscaled copies of our own pictures are fine
@@ -31,12 +32,13 @@ Image.MAX_IMAGE_PIXELS = 250_000_000      # big AI-upscaled copies of our own pi
 import moss_cloud as C
 import moss_describe as D
 import moss_meta as M
+import moss_panes as PN
 import moss_platform as P
 import moss_refs as R
 import moss_updates as U
 import moss_extras as X
 
-__version__ = "1.11.0"
+__version__ = "1.12.0"
 FROZEN = getattr(sys, "frozen", False)          # True when running as the packaged .exe
 RESOURCES = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))   # bundled icon
 
@@ -450,6 +452,17 @@ def upscale_picture(src, factor, say):
     return out
 
 
+def smaller_source(path):
+    """The picture to edit, shrunk to the largest size made here, or None if it's no bigger than that. Camera
+    photos can be several times bigger, which costs the models memory and time for nothing."""
+    with Image.open(path) as im:
+        if im.width * im.height <= MAX_PIXELS:
+            return None
+        scale = (MAX_PIXELS / (im.width * im.height)) ** 0.5
+        size = (max(1, int(im.width * scale)), max(1, int(im.height * scale)))
+        return im.convert("RGB").resize(size, Image.Resampling.LANCZOS)
+
+
 def keep_unpainted(raw, src, mask):
     """Paint-to-edit: put the original picture's pixels back everywhere outside the painted area, so text and
     details there stay exactly as they were. The join is softened only inside the painted area."""
@@ -706,7 +719,7 @@ class Studio:
 
         root.title("MOSS Image Studio")
         root.geometry(self.settings.get("geometry", "1360x900"))
-        root.minsize(1100, 900)
+        root.minsize(1100, 800)        # sections that don't fit scroll
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         try:
             if P.IS_WIN:
@@ -875,7 +888,8 @@ class Studio:
                  aspect=self.aspect.get(), tier=self.tier.get(), width=self.width.get(), height=self.height.get(),
                  upscale=self.upscale.get(), split=self.split.get(), theme=self.theme.get(),
                  text_check=self.text_check.get(), speed=dict(SPEED),
-                 model=self.model_key, geometry=self.root.geometry())
+                 model=self.model_key, geometry=self.root.geometry(),
+                 sections=dict(left=self.left_stack.chosen(), right=self.right_stack.chosen()))
         try:
             SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
             SETTINGS_FILE.write_text(json.dumps(s, indent=2), encoding="utf-8")
@@ -888,15 +902,26 @@ class Studio:
         self.texts.append(t)
         return t
 
+    def make_stack(self, parent, side):
+        """A column of sections with dividers to drag. The heights chosen are saved for next time."""
+        saved = self.settings.get("sections")
+        stack = PN.Stack(parent, (saved if isinstance(saved, dict) else {}).get(side), on_change=self.save_settings)
+        stack.grid(row=0, column=0, sticky="nsew")
+        parent.rowconfigure(0, weight=1)
+        parent.columnconfigure(0, weight=1)
+        return stack
+
+    def reset_sections(self):
+        self.left_stack.reset()
+        self.right_stack.reset()
+
     def build_left(self, parent):
         left = ttk.Frame(parent, padding=(12, 8, 6, 10))
         left.pack(side="left", fill="both", expand=False)
-        # Grid, so that on a short window the prompt box shrinks and the buttons stay visible.
-        left.rowconfigure(0, weight=1, minsize=150)
-        left.columnconfigure(0, weight=1)
+        # The prompt takes the height the other sections leave; the buttons below always stay visible.
+        stack = self.left_stack = self.make_stack(left, "left")
 
-        box = ttk.LabelFrame(left, text=" What do you want to see? ", padding=8)
-        box.grid(row=0, column=0, sticky="nsew")
+        box = ttk.LabelFrame(stack, text=" What do you want to see? ", padding=8)
         self.prompt_box = box
         # Model and mode
         top = ttk.Frame(box)
@@ -943,11 +968,13 @@ class Studio:
         ttk.Button(self.edit_row, text="Use the picture shown", command=self.use_shown_as_src
                    ).pack(side="right", padx=4)
 
-        self.prompt = self.make_text(box, height=8, width=58, wrap="word", font=(P.UI_FONT, 10), undo=True)
-        sb = ttk.Scrollbar(box, command=self.prompt.yview)
+        area = ttk.Frame(box)
+        area.grid(row=3, column=0, columnspan=4, sticky="nsew", pady=(6, 0))
+        self.prompt = self.make_text(area, height=8, width=58, wrap="word", font=(P.UI_FONT, 10), undo=True)
+        sb = ttk.Scrollbar(area, command=self.prompt.yview)
         self.prompt.configure(yscrollcommand=sb.set)
-        self.prompt.grid(row=3, column=0, columnspan=3, sticky="nsew", pady=(6, 0))
-        sb.grid(row=3, column=3, sticky="ns", pady=(6, 0))
+        sb.pack(side="right", fill="y")
+        self.prompt.pack(side="left", fill="both", expand=True)
         box.rowconfigure(3, weight=1)
         box.columnconfigure(0, weight=1)
         self.token_label = ttk.Label(box, text="Tokens: loading the tokenizer...", style="Hint.TLabel")
@@ -965,10 +992,15 @@ class Studio:
                                   'picture you edit); retry or fix them if not', variable=self.text_check
                         ).grid(row=5, column=0, columnspan=4, sticky="w", pady=(4, 0))
         self.prompt.bind("<<Modified>>", self.on_prompt_change)
+        line = tkfont.Font(root=self.root, font=self.prompt.cget("font")).metrics("linespace")
+        stack.add("prompt", box, filler=True, least=lambda: (
+            box.winfo_reqheight() - self.prompt.winfo_reqheight() + 3 * line + 10))
+        self.prompt.bind("<Configure>", lambda e: stack.relayout_soon())     # something else in the box grew
 
         # Size
-        size = ttk.LabelFrame(left, text=" Picture size ", padding=8)
-        size.grid(row=1, column=0, sticky="we", pady=(8, 0))
+        size_section = PN.Section(stack, " Picture size ")
+        stack.add("size", size_section)
+        size = size_section.body
         ttk.Label(size, text="Shape").grid(row=0, column=0, sticky="w")
         self.aspect = tk.StringVar()
         self.aspect_box = ttk.Combobox(size, textvariable=self.aspect, state="readonly", width=34)
@@ -1020,8 +1052,9 @@ class Studio:
         ttk.Button(sr, text="Detect screens", command=self.refresh_screens).pack(side="right")
 
         # Seed
-        seed = ttk.LabelFrame(left, text=" Seed (reuse one to keep a picture and change a detail) ", padding=8)
-        seed.grid(row=2, column=0, sticky="we", pady=(8, 0))
+        seed_section = PN.Section(stack, " Seed (reuse one to keep a picture and change a detail) ")
+        stack.add("seed", seed_section)
+        seed = seed_section.body
         self.seed_mode = tk.StringVar(value="random")
         ttk.Radiobutton(seed, text="New random picture", value="random", variable=self.seed_mode,
                         command=self.on_seed_mode).grid(row=0, column=0, sticky="w")
@@ -1040,8 +1073,9 @@ class Studio:
         self.seed_hint.grid(row=3, column=0, sticky="w", pady=(4, 0))
 
         # Output
-        out = ttk.LabelFrame(left, text=" Save to ", padding=8)
-        out.grid(row=3, column=0, sticky="we", pady=(8, 0))
+        out_section = PN.Section(stack, " Save to ")
+        stack.add("save", out_section)
+        out = out_section.body
         self.out_dir = tk.StringVar()
         ttk.Entry(out, textvariable=self.out_dir, width=44).grid(row=0, column=0, columnspan=3, sticky="we")
         ttk.Button(out, text="Browse...", command=self.pick_folder).grid(row=0, column=3, padx=(6, 0))
@@ -1056,8 +1090,9 @@ class Studio:
         out.columnconfigure(0, weight=1)
 
         # Default details
-        det = ttk.LabelFrame(left, text=" Details saved into every new picture ", padding=8)
-        det.grid(row=4, column=0, sticky="we", pady=(8, 0))
+        det_section = PN.Section(stack, " Details saved into every new picture ")
+        stack.add("details", det_section)
+        det = det_section.body
         self.authors, self.copyright, self.tags = tk.StringVar(), tk.StringVar(), tk.StringVar()
         for r, (label, var) in enumerate((("Authors", self.authors), ("Copyright", self.copyright),
                                           ("Tags", self.tags))):
@@ -1067,10 +1102,12 @@ class Studio:
                   style="Hint.TLabel", wraplength=430
                   ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 0))
         det.columnconfigure(1, weight=1)
+        for section in (size_section, seed_section, out_section, det_section):
+            section.ready()
 
         # Go
         go = ttk.Frame(left)
-        go.grid(row=5, column=0, sticky="we", pady=(10, 0))
+        go.grid(row=1, column=0, sticky="we", pady=(10, 0))
         self.go_btn = ttk.Button(go, text="Make picture", style="Go.TButton", command=self.start)
         self.go_btn.pack(side="left")
         self.cancel_btn = ttk.Button(go, text="Cancel", command=self.cancel, state="disabled")
@@ -1081,23 +1118,30 @@ class Studio:
         self.status = ttk.Label(go, text="Ready.", style="Status.TLabel")
         self.status.pack(side="left", padx=8)
         self.progress = ttk.Progressbar(left, mode="determinate", maximum=100)
-        self.progress.grid(row=6, column=0, sticky="we", pady=(8, 0))
+        self.progress.grid(row=2, column=0, sticky="we", pady=(8, 0))
         self.root.bind("<Control-Return>", lambda e: self.start())
 
     def build_right(self, parent):
         right = ttk.Frame(parent, padding=(6, 8, 12, 10))
         right.pack(side="left", fill="both", expand=True)
 
-        pv = ttk.LabelFrame(right, text=" Picture ", padding=8)
-        pv.pack(fill="both", expand=True)
+        stack = self.right_stack = self.make_stack(right, "right")
+
+        pv = ttk.LabelFrame(stack, text=" Picture ", padding=8)
         self.preview = ttk.Label(pv, text="Your picture will appear here.", anchor="center")
-        self.preview.pack(fill="both", expand=True)
-        self.preview.bind("<Configure>", lambda e: self.show_preview())
+        self.preview_wait = None
+        self.preview.bind("<Configure>", lambda e: self.show_preview_soon())
         self.preview.bind("<Double-Button-1>", lambda e: self.current and self.open_path(self.current))
         self.file_label = ttk.Label(pv, text="", style="Hint.TLabel")
-        self.file_label.pack(fill="x", pady=(6, 0))
         btns = ttk.Frame(pv)
-        btns.pack(fill="x", pady=(6, 0))
+        btns2 = ttk.Frame(pv)
+        # From the bottom up, so the buttons keep their place and the picture gets the rest.
+        btns2.pack(side="bottom", fill="x", pady=(6, 0))
+        btns.pack(side="bottom", fill="x", pady=(6, 0))
+        self.file_label.pack(side="bottom", fill="x", pady=(6, 0))
+        self.preview.pack(fill="both", expand=True)
+        stack.add("picture", pv, filler=True, least=lambda: (
+            pv.winfo_reqheight() - self.preview.winfo_reqheight() + 120))
         wall_btn = ttk.Button(btns, text="Set as wallpaper \u25be")
         wall_btn.configure(command=lambda: X.wallpaper_menu(self, wall_btn))
         up_btn = ttk.Button(btns, text="Upscale \u25be")
@@ -1112,15 +1156,14 @@ class Studio:
         for b in self.pic_buttons:
             b.pack(side="left", padx=(0, 6))
             b.state(["disabled"])
-        btns2 = ttk.Frame(pv)
-        btns2.pack(fill="x", pady=(6, 0))
         ttk.Button(btns2, text="Gallery...", command=lambda: X.open_gallery(self)).pack(side="left")
         ttk.Button(btns2, text="Open another picture...", command=self.open_other).pack(side="left", padx=6)
         self.fix_btn = ttk.Button(btns2, text="Fix words...", command=lambda: X.fix_words_dialog(self))
         self.fix_btn.pack(side="left")
 
-        ed = ttk.LabelFrame(right, text=" Details stored in this picture (EXIF / XMP) ", padding=8)
-        ed.pack(fill="x", pady=(8, 0))
+        ed_section = PN.Section(stack, " Details stored in this picture (EXIF / XMP) ", fill=True)
+        stack.add("details", ed_section)
+        ed = ed_section.body
         self.meta_vars = {}
         rows = [("title", "Title"), ("subject", "Subject"), ("authors", "Authors"),
                 ("copyright", "Copyright"), ("tags", "Tags"), ("date_taken", "Date taken"),
@@ -1132,8 +1175,9 @@ class Studio:
             self.meta_vars[key] = var
         ttk.Label(ed, text="Comment").grid(row=len(rows), column=0, sticky="nw", pady=(3, 0))
         self.comment = self.make_text(ed, height=4, wrap="word", font=(P.UI_FONT, 9))
-        self.comment.grid(row=len(rows), column=1, sticky="we", padx=(8, 0), pady=(3, 0))
+        self.comment.grid(row=len(rows), column=1, sticky="nsew", padx=(8, 0), pady=(3, 0))
         ed.columnconfigure(1, weight=1)
+        ed.rowconfigure(len(rows), weight=1)       # a taller section shows more of the comment
         eb = ttk.Frame(ed)
         eb.grid(row=len(rows) + 1, column=0, columnspan=2, sticky="we", pady=(6, 0))
         self.save_meta_btn = ttk.Button(eb, text="Save details", command=self.save_meta)
@@ -1144,9 +1188,13 @@ class Studio:
                   style="Hint.TLabel").pack(side="left", padx=6)
         for b in (self.save_meta_btn, self.revert_btn):
             b.state(["disabled"])
+        ed_section.ready()
+
+        self.log = self.make_text(stack, height=8, wrap="none", font=(P.MONO_FONT, 8), state="disabled")
+        stack.add("log", self.log, least=lambda: 40, shown=False)
 
         lg = ttk.Frame(right)
-        lg.pack(fill="x", pady=(8, 0))
+        lg.grid(row=1, column=0, sticky="we", pady=(8, 0))
         self.show_log = tk.BooleanVar(value=False)
         ttk.Checkbutton(lg, text="Show engine messages", variable=self.show_log,
                         command=self.toggle_log).pack(side="left")
@@ -1158,7 +1206,6 @@ class Studio:
         more_btn = ttk.Button(lg, text="More \u25be")
         more_btn.configure(command=lambda: X.more_menu(self, more_btn))
         more_btn.pack(side="right", padx=(0, 16))
-        self.log = self.make_text(right, height=8, wrap="none", font=(P.MONO_FONT, 8), state="disabled")
 
     # ---------------- theme ----------------
     def apply_theme(self):
@@ -1215,6 +1262,9 @@ class Studio:
             t.configure(background=c["text_bg"], foreground=c["text_fg"], insertbackground=c["text_fg"],
                         selectbackground=c["select"], selectforeground=c["text_fg"],
                         highlightbackground=c["border"], highlightcolor=c["accent"])
+        for stack in (self.left_stack, self.right_stack):
+            stack.set_colors(c["disabled"] if dark else c["border"], c["accent"])
+            stack.relayout_soon()            # another theme can need more or less room
         for cb in self.combos:   # the drop-down lists are plain tk listboxes
             try:
                 pop = self.root.tk.call("ttk::combobox::PopdownWindow", cb)
@@ -1932,10 +1982,20 @@ class Studio:
                    model=spec["model"], upscale=spec["upscale"], split=spec["split"], ai_upscale=spec["ai_upscale"],
                    mask=mask, edit_path=spec["edit_src"] if mask else None, cancelled=False, spec=spec,
                    refs=ref_names)
-        ref_copies = []
+        ref_copies, edit_pic = [], spec["edit_src"]
+        if editing and use_edit:
+            try:
+                small = smaller_source(edit_pic)
+                if small:
+                    job["ref_dir"] = Path(tempfile.mkdtemp(prefix="moss-refs-"))
+                    edit_pic = str(job["ref_dir"] / "edit.png")
+                    small.save(edit_pic, "PNG", compress_level=1)
+            except Exception as e:
+                job.get("ref_dir") and shutil.rmtree(job["ref_dir"], ignore_errors=True)
+                return self.launch_failed(spec, f"The picture to edit couldn't be read: {e}", interactive)
         if refs:
             try:
-                job["ref_dir"] = Path(tempfile.mkdtemp(prefix="moss-refs-"))
+                job["ref_dir"] = job.get("ref_dir") or Path(tempfile.mkdtemp(prefix="moss-refs-"))
                 ref_copies = R.prepare(refs, profile, job["ref_dir"], extra=1 if editing else 0)
                 job["ref_px"] = sum(R.upright_size(c)[0] * R.upright_size(c)[1] for c in ref_copies)
             except Exception as e:
@@ -1958,7 +2018,7 @@ class Studio:
             cmd.append("--vae-tiling")
         engine_prompt = prompt
         if use_edit:
-            for picture in ([spec["edit_src"]] if editing else []) + [str(c) for c in ref_copies]:
+            for picture in ([edit_pic] if editing else []) + [str(c) for c in ref_copies]:
                 cmd += ["-r", picture]                   # picture 1, 2, ... in the order given
             engine_prompt += profile["edit"]["prompt_suffix"]
         elif mask:
@@ -2047,8 +2107,7 @@ class Studio:
         meta = dict(title=("Edit: " if editing else "") + auto_title(prompt),
                     subject=ref_subject(src_name, ref_names), comment=prompt,
                     authors=spec["authors"], copyright=spec["copyright"], tags=spec["tags"], software=SOFTWARE,
-                    date_taken=when.strftime("%Y:%m:%d %H:%M:%S"),
-                    settings=("reference pictures: " + ", ".join(ref_names)) if refs else "")
+                    date_taken=when.strftime("%Y:%m:%d %H:%M:%S"))       # run_cloud adds the settings
         job = dict(prompt=prompt, w=w, h=h, seed="n/a", final=final, raw=final.with_name(final.stem + ".engine.png"),
                    tokens=self.count_tokens(prompt), save_txt=spec["save_txt"], when=when, meta=meta, profile=profile,
                    steps="n/a", cfg="n/a", edit_src=src_name, edit_path=spec["edit_src"] if editing else None,
@@ -2070,7 +2129,13 @@ class Studio:
             images = []
             if job["edit_path"]:
                 mime = "image/jpeg" if Path(job["edit_path"]).suffix.lower() in (".jpg", ".jpeg") else "image/png"
-                images.append((Path(job["edit_path"]).read_bytes(), mime))
+                small = smaller_source(job["edit_path"])
+                if small:
+                    buf = io.BytesIO()
+                    small.save(buf, "JPEG", quality=92)
+                    images.append((buf.getvalue(), "image/jpeg"))
+                else:
+                    images.append((Path(job["edit_path"]).read_bytes(), mime))
             refs = job.get("ref_paths") or []
             count = len(refs) + len(images)
             for r in refs:
@@ -2084,7 +2149,6 @@ class Studio:
             self.events.put(("done", (job, None, None)))
             return
         try:
-            import io
             with Image.open(io.BytesIO(picture)) as im:
                 im = im.convert("RGB")
                 if job["target"]:                     # trim to the exact shape asked for
@@ -2102,6 +2166,8 @@ class Studio:
                                                          if job["upscale"] else "")
             if job["edit_src"]:
                 settings += f", edit of {job['edit_src']}"
+            if job.get("refs"):
+                settings += ", reference pictures: " + ", ".join(job["refs"])
             job["meta"]["settings"] = settings
             self.events.put(("saving", job))
             files = finish_files(job, say)
@@ -2421,6 +2487,12 @@ class Studio:
         self.show_preview()
         self.load_meta(self.current)
 
+    def show_preview_soon(self):
+        """Redraw the picture once its space stops changing (a divider or the window is being dragged)."""
+        if self.preview_wait:
+            self.root.after_cancel(self.preview_wait)
+        self.preview_wait = self.root.after(60, self.show_preview)
+
     def show_preview(self):
         if not self.current or not self.current.exists():
             return
@@ -2548,10 +2620,8 @@ class Studio:
     # ---------------- engine messages ----------------
     def toggle_log(self):
         if self.show_log.get():
-            self.log.pack(fill="x", pady=(4, 0))
             self.set_log("\n".join(self.log_lines))
-        else:
-            self.log.pack_forget()
+        self.right_stack.show("log", self.show_log.get())
 
     def set_log(self, text):
         self.log.configure(state="normal")

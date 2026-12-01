@@ -28,6 +28,7 @@ import moss_refs as R
 from moss_remote import ApiError
 
 UPLOADS = "uploads"                         # photos sent from a phone, inside the output folder
+PHOTO_PIXELS = 16_000_000                   # photos added to keep (iPhones can't redraw bigger ones than this)
 PICTURE_NAME = re.compile(r"^(?:uploads/)?[^/\\:*?\"<>|\x00-\x1f]+\.(?:png|jpe?g)$", re.I)
 MAX_COUNT = 8
 _ids = itertools.count(1)
@@ -208,7 +209,7 @@ class Bridge:
                 text_check=bool(app.settings.get("text_check", True)), cloud_key=has_key,
                 pc=dict(name=platform.node(), os=P.OS_NAME, version=gm.__version__,
                         screens=[dict(name=s["name"], w=s["w"], h=s["h"]) for s in app.screens]),
-                limits=dict(max_pixels=gm.MAX_PIXELS, max_side=gm.MAX_SIDE, count=MAX_COUNT, refs=R.MOST))
+                limits=dict(max_pixels=gm.MAX_PIXELS, photo_pixels=PHOTO_PIXELS, max_side=gm.MAX_SIDE, count=MAX_COUNT, refs=R.MOST))
         return self.call(build)
 
     def tokens(self, text):
@@ -249,8 +250,9 @@ class Bridge:
         except ValueError as e:
             return dict(w=None, h=None, text=str(e))
 
-    def gallery(self, q, offset, limit):
-        folder = self.folder
+    def gallery(self, q, offset, limit, where=""):
+        """Pictures made here or, with where="phone", the photos sent from phones."""
+        folder = self.folder / UPLOADS if where == "phone" else self.folder
         if not folder.exists():
             return dict(items=[], total=0)
         with self.gallery_lock:
@@ -263,7 +265,7 @@ class Bridge:
         offset = clamp(offset, 0, 10**7, default=0)
         page = items[offset:offset + limit]
         return dict(total=len(items), offset=offset,
-                    items=[dict(name=it["path"].name, prompt=it["prompt"][:400], title=it["title"],
+                    items=[dict(name=self.name_of(it["path"]), prompt=it["prompt"][:400], title=it["title"],
                                 model=it["model"], mtime=int(it["mtime"])) for it in page])
 
     def info(self, name):
@@ -562,7 +564,9 @@ class Bridge:
         return self.call(work)
 
     # ---------------- photos from the phone ----------------
-    def upload(self, data):
+    def upload(self, data, keep=False):
+        """keep: a photo to have on the computer, kept close to full size. Otherwise it's only for an edit, a
+        reference or a description, and no bigger than the pictures made here."""
         if not data:
             raise ApiError("No picture was sent.")
         gm = G()
@@ -570,25 +574,51 @@ class Bridge:
             with Image.open(io.BytesIO(data)) as im:
                 if im.width * im.height > 120_000_000:
                     raise ApiError("That picture is too big.")
+                png = im.format == "PNG"
                 im = ImageOps.exif_transpose(im)
                 im = im.convert("RGB")
+                im.info = {}                    # leaves out the phone's details, like where it was taken
         except ApiError:
             raise
         except Exception:
             raise ApiError("That picture couldn't be read. Try a JPEG or PNG (on an iPhone, choose "
                            "\"Most Compatible\" in Settings > Camera > Formats, or take a screenshot of it).") from None
-        if im.width * im.height > gm.MAX_PIXELS:               # bigger than any picture made here: shrink it
-            scale = (gm.MAX_PIXELS / (im.width * im.height)) ** 0.5
+        most = PHOTO_PIXELS if keep else gm.MAX_PIXELS
+        if im.width * im.height > most:
+            scale = (most / (im.width * im.height)) ** 0.5
             im = im.resize((max(1, int(im.width * scale)), max(1, int(im.height * scale))), Image.Resampling.LANCZOS)
         if min(im.size) < 64:
             raise ApiError("That picture is too small.")
         folder = self.folder / UPLOADS
         folder.mkdir(parents=True, exist_ok=True)
-        path = folder / f"phone_{datetime.now():%Y-%m-%d_%H-%M-%S}_{secrets.token_hex(2)}.png"
-        im.save(path, "PNG", compress_level=3)
+        path = folder / f"phone_{datetime.now():%Y-%m-%d_%H-%M-%S}_{secrets.token_hex(2)}"
+        if keep and not png:                                   # a PNG this size would be several times bigger
+            path = path.with_suffix(".jpg")
+            im.save(path, "JPEG", quality=95, subsampling=0)
+        else:
+            path = path.with_suffix(".png")
+            im.save(path, "PNG", compress_level=3)
+        if keep:
+            note = f"From the phone: saved {path.name} (More > Photos from phones)."
+            self.app.events.put(("call", (lambda: self.say(note), queue.Queue())))     # no need to wait for it
         return dict(name=f"{UPLOADS}/{path.name}", width=im.width, height=im.height)
 
+    def say(self, text):
+        """Show text in the window, unless it's showing how a picture is going. Window thread."""
+        if not self.busy():
+            self.app.status.configure(text=text)
+
     # ---------------- picture actions ----------------
+    def show(self, params):
+        """Open a picture in the window on the computer, to carry on with it there."""
+        path = self.need(params.get("name", ""))
+
+        def work():
+            self.app.show_picture(path)
+            self.say(f"From the phone: {path.name}.")
+            return dict(message="It's open in the window on the computer.")
+        return self.call(work)
+
     def delete(self, params):
         path = self.need(params.get("name", ""))
         def in_use():

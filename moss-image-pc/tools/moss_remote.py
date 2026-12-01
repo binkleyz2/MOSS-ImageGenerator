@@ -411,7 +411,7 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(200, b.options())
         if url.path == "/api/gallery":
             return self._json(200, b.gallery(q.get("q", ""), int(q.get("offset", 0) or 0),
-                                             int(q.get("limit", 60) or 60)))
+                                             int(q.get("limit", 60) or 60), q.get("where", "")))
         if url.path == "/api/info":
             return self._json(200, b.info(q.get("name", "")))
         if url.path == "/api/estimate":
@@ -471,7 +471,7 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(403, {"message": "Please reload the page."})
         b = app.bridge
         if url.path == "/api/upload":
-            return self._json(200, b.upload(self._body(MAX_UPLOAD)))
+            return self._json(200, b.upload(self._body(MAX_UPLOAD), keep="keep" in parse_qs(url.query)))
         try:
             params = json.loads(self._body(MAX_BODY).decode("utf-8") or "{}")
             if not isinstance(params, dict):
@@ -479,7 +479,8 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError:
             raise ApiError("Bad request.") from None
         routes = {"/api/make": b.make, "/api/cancel": b.cancel, "/api/queue": b.queue_action,
-                  "/api/task": b.start_task, "/api/delete": b.delete, "/api/wallpaper": b.wallpaper,
+                  "/api/task": b.start_task, "/api/delete": b.delete, "/api/show": b.show,
+                  "/api/wallpaper": b.wallpaper,
                   "/api/wallpaper-restore": b.wallpaper_restore}
         fn = routes.get(url.path)
         if not fn:

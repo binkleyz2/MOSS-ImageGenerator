@@ -1102,16 +1102,22 @@ def thumbnail(path, size=180):
     return t
 
 
-def open_gallery(app):
+def open_gallery(app, phone=False):
+    """phone: start with the photos sent from phones instead of the pictures made here."""
+    from moss_phone import UPLOADS
     gm = G()
-    folder = Path(app.out_dir.get() or gm.DEFAULT_OUT)
-    if not folder.exists():
+    made = Path(app.out_dir.get() or gm.DEFAULT_OUT)
+    folders = {"Pictures made here": made, "Photos from phones": made / UPLOADS}
+    if not made.exists():
         messagebox.showinfo("Gallery", "The output folder doesn't exist yet.")
         return
-    win, f = app.make_window(f"Gallery: {folder}")
+    win, f = app.make_window(f"Gallery: {made}")
     win.geometry("1180x780")
     top = ttk.Frame(f)
     top.pack(fill="x")
+    which = ttk.Combobox(top, state="readonly", width=20, values=list(folders))
+    which.current(1 if phone else 0)
+    which.pack(side="left", padx=(0, 12))
     ttk.Label(top, text="Search").pack(side="left")
     search = tk.StringVar()
     ttk.Entry(top, textvariable=search, width=40).pack(side="left", padx=6)
@@ -1147,6 +1153,7 @@ def open_gallery(app):
         menu.add_command(label="Reuse its prompt, size and seed", command=lambda: (app.apply_reuse(it["path"]),
                                                                                    app.show_picture(it["path"])))
         menu.add_command(label="Edit this picture", command=lambda: edit_this(app, it["path"]))
+        menu.add_command(label="Use as a reference picture", command=lambda: app.add_refs([it["path"]]))
         menu.add_command(label="Write a prompt from it", command=lambda: app.open_describe(it["path"]))
         menu.add_command(label="Open", command=lambda: P.open_path(it["path"]))
         menu.add_command(label="Show in folder", command=lambda: P.show_in_folder(it["path"]))
@@ -1169,7 +1176,9 @@ def open_gallery(app):
                 lbl.bind(ev, lambda e, it=it, w=lbl: menu_for(it, w, e))
             it["label"] = lbl
         total = sum(1 for it in state["items"] if matches(it))
-        count.configure(text=f"{min(len(shown), total)} of {total} pictures. Click to open, right-click for more.")
+        count.configure(text=f"{min(len(shown), total)} of {total} pictures. Click to open, right-click for more."
+                        if state["items"] or which.current() == 0 else
+                        "None yet. In the phone app, tap Add photos.")
         if total > len(shown):
             ttk.Button(grid, text="Show more", command=lambda: (state.update(shown=len(shown) + PAGE), render())).grid(
                 row=len(shown) // COLS + 1, column=0, columnspan=COLS, pady=8)
@@ -1194,11 +1203,22 @@ def open_gallery(app):
             run_in_thread(app, work, done, lambda m: None)
 
     def load():
-        run_in_thread(app, lambda: gallery_items(folder), lambda items: (state.update(items=items), render()))
+        folder = folders[which.get()]
+
+        def done(items):
+            if win.winfo_exists() and folder == folders[which.get()]:       # not switched meanwhile
+                state.update(items=items)
+                render()
+        run_in_thread(app, lambda: gallery_items(folder) if folder.exists() else [], done)
+
+    def switch():
+        state.update(items=[], shown=0, listing=listing())
+        canvas.yview_moveto(0)
+        load()
 
     def listing():
         try:
-            return sorted((e.name, e.stat().st_mtime) for e in os.scandir(folder)
+            return sorted((e.name, e.stat().st_mtime) for e in os.scandir(folders[which.get()])
                           if e.is_file() and e.name.lower().endswith((".png", ".jpg", ".jpeg"))
                           and not e.name.endswith((".engine.png", ".tmp.png")) and "_part" not in e.name)
         except OSError:
@@ -1218,6 +1238,7 @@ def open_gallery(app):
 
     search.trace_add("write", lambda *a: render())
     model.bind("<<ComboboxSelected>>", lambda e: render())
+    which.bind("<<ComboboxSelected>>", lambda e: switch())
     win.bind("<Destroy>", lambda e: e.widget is win and canvas.unbind_all("<MouseWheel>"))
     load()
     watch()
@@ -1684,6 +1705,7 @@ def open_remote(app):
 def more_menu(app, widget):
     menu = tk.Menu(app.root, tearoff=0)
     menu.add_command(label="Gallery...", command=lambda: open_gallery(app))
+    menu.add_command(label="Photos from phones...", command=lambda: open_gallery(app, phone=True))
     menu.add_command(label=f"Queue ({len(app.queue)} waiting)...", command=lambda: open_queue_window(app))
     menu.add_command(label="Advanced settings...", command=lambda: open_advanced(app))
     menu.add_separator()
@@ -1691,6 +1713,7 @@ def more_menu(app, widget):
     if "wallpaper_backup" in app.settings:
         menu.add_command(label="Put my previous wallpaper back", command=lambda: restore_wallpaper(app))
     menu.add_command(label="Phone access...", command=lambda: open_remote(app))
+    menu.add_command(label="Reset section heights", command=app.reset_sections)
     menu.add_separator()
     menu.add_command(label="Check for updates...", command=app.open_updates)
     menu.tk_popup(widget.winfo_rootx(), widget.winfo_rooty() - 10)
