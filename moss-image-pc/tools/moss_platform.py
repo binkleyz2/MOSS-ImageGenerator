@@ -28,6 +28,88 @@ def exe(name):
     return name + EXE
 
 
+# ---------------- graphics and engine builds ----------------
+# Windows engines come in three builds: NVIDIA (CUDA), Vulkan (AMD and Intel graphics, integrated chips too) and
+# CPU only. The installer and the updater write the kind as the first word of bin\build.txt.
+
+KINDS = ("nvidia", "vulkan", "cpu")
+KIND_NAMES = {"nvidia": "NVIDIA graphics (CUDA)", "vulkan": "AMD or Intel graphics (Vulkan)",
+              "cpu": "the processor only (no graphics chip)", "metal": "Apple Silicon (Metal)"}
+HAS_GRAPHICS = {"nvidia": "an NVIDIA graphics card", "vulkan": "AMD or Intel graphics",
+                "cpu": "no graphics chip the engine can use", "metal": "Apple Silicon"}
+# How much longer than on an NVIDIA card engine runs may take before the app gives up on them. Integrated
+# graphics are often 10-30 times slower, but time limits only need to catch a stuck engine.
+SLOWNESS = {"nvidia": 1, "metal": 2, "vulkan": 8, "cpu": 16}
+
+
+def recorded_kind(root, folder="bin"):
+    """The kind of build written in an engine folder's build.txt, or None."""
+    try:
+        words = (Path(root) / folder / "build.txt").read_text(encoding="utf-8").split()
+    except OSError:
+        return None
+    return next((w for w in words if w in KINDS), None)
+
+
+def engine_kind(root, folder="bin"):
+    """Which build of the engines is installed: 'nvidia', 'vulkan' or 'cpu' on Windows, 'metal' on a Mac.
+    root None gives the default. Engines installed before 2.00b without a recorded kind were NVIDIA builds."""
+    if not IS_WIN:
+        return "metal"
+    return (recorded_kind(root, folder) if root else None) or "nvidia"
+
+
+def slowness(root):
+    return SLOWNESS[engine_kind(root)]
+
+
+def offload_args(root):
+    """Engine options that keep model parts in the computer's memory until they're needed. That suits
+    graphics cards and integrated graphics (Windows lets those use only about half the memory). Without a
+    graphics chip there's nothing to move the parts to."""
+    return OFFLOAD_ARGS if engine_kind(root) != "cpu" else []
+
+
+_IGNORED_GPUS = re.compile(r"Microsoft|Basic Display|Remote|Virtual|Parsec|Mirage|Citrix|VMware|Hyper-V", re.I)
+
+
+def graphics_names():
+    """Names of the working graphics adapters (Windows). Asks Windows, which takes about a second."""
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                              "Get-CimInstance Win32_VideoController | Where-Object Status -eq 'OK' | "
+                              "ForEach-Object Name"], capture_output=True, text=True, timeout=60,
+                             creationflags=NO_WINDOW).stdout
+    except Exception:
+        return []
+    return [n.strip() for n in out.splitlines() if n.strip() and not _IGNORED_GPUS.search(n)]
+
+
+def has_nvidia_driver():
+    smi = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "nvidia-smi.exe"
+    if not smi.exists():
+        return False
+    try:
+        return subprocess.run([str(smi), "-L"], capture_output=True, timeout=60,
+                              creationflags=NO_WINDOW).returncode == 0
+    except Exception:
+        return False
+
+
+def graphics_kind(names=None):
+    """The build this computer needs, the same way the installer chooses: 'nvidia' when it has a working
+    NVIDIA card, 'vulkan' for other graphics (AMD, Intel, integrated ones too), otherwise 'cpu'.
+    Runs other programs, so call it from a worker thread."""
+    if not IS_WIN:
+        return "metal"
+    names = graphics_names() if names is None else names
+    if has_nvidia_driver() or any("NVIDIA" in n.upper() for n in names):
+        return "nvidia"
+    if any(re.search(r"AMD|Radeon|Intel|Arc|Iris|UHD|Qualcomm|Adreno", n, re.I) for n in names):
+        return "vulkan"
+    return "cpu"
+
+
 def private_dir():
     """A folder only this user can read, outside the app's folder (so nothing in it ends up in git or a shared
     copy): %APPDATA%/MOSS Image Studio on Windows, ~/Library/Application Support/MOSS Image Studio on macOS."""

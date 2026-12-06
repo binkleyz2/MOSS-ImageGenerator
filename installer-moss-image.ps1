@@ -1,5 +1,5 @@
 # install-moss-image.ps1
-# Installs MOSS-Image (stable-diffusion.cpp master-1133-52491bd) into the moss-image-pc folder next to this script,
+# Installs MOSS-Image (stable-diffusion.cpp master-1173-95bb623) into the moss-image-pc folder next to this script,
 # runs a test image, and creates "MOSS Image.bat" on the Desktop.
 # Safe to re-run: finished downloads are skipped, partial ones resume.
 
@@ -11,8 +11,8 @@ $Bin     = Join-Path $Root 'bin'
 $Models  = Join-Path $Root 'models'
 $Outputs = Join-Path $Root 'outputs'
 $LogFile = Join-Path $env:TEMP 'moss-image-install-log.txt'
-$SdTag   = 'master-1133-52491bd'   # stable-diffusion.cpp release; bump both lines together
-$SdShort = '52491bd'
+$SdTag   = 'master-1173-95bb623'   # stable-diffusion.cpp release; bump both lines together
+$SdShort = '95bb623'
 $Release = "https://github.com/leejet/stable-diffusion.cpp/releases/download/$SdTag"
 $GB = 1GB
 
@@ -90,7 +90,9 @@ if ($ram -lt 15.5GB) { Fail ("This needs at least 16 GB of memory; found {0}." -
 $already = 0
 if (Test-Path $Root) { $already = (Get-ChildItem $Root -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum }
 if (($free + $already) -lt 20GB) { Fail ("Not enough disk space: {0} free on drive {1}:, at least 20 GB needed." -f (Fmt $free), $drive) }
-if ($gpuKind -eq 'cpu') { Say 'WARNING: no usable graphics card found. Each image will take a long time (likely an hour or more).' Yellow }
+if ($gpuKind -eq 'cpu') { Say 'WARNING: no usable graphics chip found. Pictures are made by the processor alone and take a long time (MOSS-Image: an hour or more; FLUX.2 Klein: several minutes).' Yellow }
+if ($gpuKind -eq 'vulkan') { Say 'Note: AMD and Intel graphics (integrated ones too) are much slower than an NVIDIA card. Expect minutes per picture; FLUX.2 Klein (download-models.ps1 flux) is the fastest model.' Yellow }
+if ($gpuKind -ne 'nvidia' -and $ram -lt 31GB) { Say 'Note: with integrated graphics or no graphics chip the models use the computer''s memory; 32 GB is recommended, and large sizes may not fit in 16 GB.' Yellow }
 Say 'PC check passed.' Green
 
 # ---------------------------------------------------------------- Step 2: folders
@@ -190,7 +192,7 @@ function Read-Tail($path, $bytes = 4096) {
 function Invoke-Sd($modelFile, $outRel, $seed, $prompt) {
     $outAbs = Join-Path $Root $outRel
     if (Test-Path $outAbs) { Remove-Item $outAbs -Force }
-    $argLine = "--diffusion-model `"models\$modelFile`" --llm `"models\Qwen3.5-9B-Q4_K_M.gguf`" --vae `"models\flux2-vae.safetensors`" --tokenizer `"models\tokenizer_qwen3.5.json`" --cfg-scale 3.0 --steps 50 -H 768 -W 1360 -s $seed --offload-to-cpu -p `"$prompt`" -o `"$outRel`""
+    $argLine = "--diffusion-model `"models\$modelFile`" --llm `"models\Qwen3.5-9B-Q4_K_M.gguf`" --vae `"models\flux2-vae.safetensors`" --tokenizer `"models\tokenizer_qwen3.5.json`" --cfg-scale 3.0 $TestArgs -s $seed $Offload -p `"$prompt`" -o `"$outRel`""
     $o = Join-Path $Root 'sd-run-out.txt'; $e = Join-Path $Root 'sd-run-err.txt'
     Say "Running: .\bin\sd-cli.exe $argLine"
     $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -209,6 +211,11 @@ function Invoke-Sd($modelFile, $outRel, $seed, $prompt) {
     return [pscustomobject]@{ Ok = ($p.ExitCode -eq 0 -and (Test-Path $outAbs)); Code = $p.ExitCode; Time = $sw.Elapsed; Log = $log; Out = $outAbs }
 }
 
+# Without an NVIDIA card the test is a small, quick picture: it only shows that everything works.
+$TestArgs = if ($gpuKind -eq 'nvidia') { '--steps 50 -H 768 -W 1360' } else { '--steps 20 -H 512 -W 512' }
+$TestSize = if ($gpuKind -eq 'nvidia') { '1360x768, 50 steps' } else { '512x512, 20 steps' }
+$Offload = if ($gpuKind -eq 'cpu') { '' } else { '--offload-to-cpu' }
+if ($gpuKind -ne 'nvidia') { Say 'This makes a small test picture (512 x 512, 20 steps). It can take 10 minutes or more.' Yellow }
 $testPrompt = 'A white enamel sign on a brick wall that reads MOSS RUNS ON MY PC in bold black letters, soft daylight'
 $model = 'moss_image_sft_int8_convrot.safetensors'
 $r = Invoke-Sd $model 'outputs\test.png' 42 $testPrompt
@@ -247,9 +254,9 @@ for /f %%i in ('powershell -NoProfile -Command "Get-Date -Format yyyy-MM-dd_HH-m
 set /a SEED=!RANDOM! * 32768 + !RANDOM!
 set "OUT=outputs\moss_!STAMP!_seed!SEED!.png"
 echo.
-echo Making your image. The test image took __TIME__, so please wait...
+echo Making your image. The test image (__TESTSIZE__) took __TIME__, so please wait...
 echo.
-bin\sd-cli.exe --diffusion-model "models\__MODEL__" --llm "models\Qwen3.5-9B-Q4_K_M.gguf" --vae "models\flux2-vae.safetensors" --tokenizer "models\tokenizer_qwen3.5.json" --cfg-scale 3.0 --steps 50 -H 768 -W 1360 -s !SEED! --offload-to-cpu -p "!PROMPT_TEXT!" -o "!OUT!"
+bin\sd-cli.exe --diffusion-model "models\__MODEL__" --llm "models\Qwen3.5-9B-Q4_K_M.gguf" --vae "models\flux2-vae.safetensors" --tokenizer "models\tokenizer_qwen3.5.json" --cfg-scale 3.0 --steps 50 -H 768 -W 1360 -s !SEED! __OFFLOAD__ -p "!PROMPT_TEXT!" -o "!OUT!"
 echo.
 if exist "!OUT!" (
   echo Saved: !CD!\!OUT!
@@ -263,7 +270,7 @@ set /p "AGAIN=Make another image? (Y/N) "
 if /i "!AGAIN!"=="Y" goto ask
 endlocal
 '@
-$bat = $bat.Replace('__MODEL__', $model).Replace('__TIME__', $timeText).Replace('__ROOT__', $Root)
+$bat = $bat.Replace('__MODEL__', $model).Replace('__TIME__', $timeText).Replace('__ROOT__', $Root).Replace('__OFFLOAD__', $Offload).Replace('__TESTSIZE__', $TestSize)
 $batPath = Join-Path $desktop 'MOSS Image.bat'
 Set-Content -Path $batPath -Value $bat -Encoding ASCII
 Say "Created $batPath" Green
@@ -275,7 +282,7 @@ Step 'Done'
 Say ("Installed:   stable-diffusion.cpp {2} ({0} build) + MOSS-Image ({1})" -f $gpuKind, $model, $SdTag) White
 Say ("Location:    {0}" -f $Root) White
 Say ("Disk used:   {0}" -f (Fmt $used)) White
-Say ("One image:   about {0} (1360x768, 50 steps)" -f $timeText) White
+Say ("Test image:  {0} ({1})" -f $timeText, $TestSize) White
 Say  'New image:   double-click "MOSS Image.bat" on your Desktop, type what you want, press Enter.' White
 Say  "Log:         $LogFile" White
 try { Stop-Transcript | Out-Null } catch {}

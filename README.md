@@ -4,7 +4,7 @@
 
 **Make AI pictures on your own Windows PC: no cloud service, no account, no per-image cost.**
 
-MOSS Image Studio is a desktop app for the open [MOSS-Image](https://github.com/OpenMOSS/MOSS-Image) text-to-image model from OpenMOSS. It can also use **FLUX.2 Klein**, **FLUX.3 Image Klein**, **Z-Image Turbo** and **Qwen Image 2.1**, and it can **edit existing pictures** by instruction. Everything runs locally on an NVIDIA graphics card, except for the optional **Nano Banana** cloud model, which runs through [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp). Nano Banana runs on Google's servers with your own API key. Type what you want to see, pick a size, and the picture is made on your machine.
+MOSS Image Studio is a desktop app for the open [MOSS-Image](https://github.com/OpenMOSS/MOSS-Image) text-to-image model from OpenMOSS. It can also use **FLUX.2 Klein**, **FLUX.3 Image Klein**, **Z-Image Turbo** and **Qwen Image 2.1**, and it can **edit existing pictures** by instruction. Everything runs locally through [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp): fastest on an NVIDIA graphics card, and, new in 2.00b, also on AMD or Intel graphics (including the integrated graphics in most laptops) or on the processor alone, just more slowly. The optional **Nano Banana** cloud model runs on Google's servers with your own API key. Type what you want to see, pick a size, and the picture is made on your machine.
 
 ![MOSS Image Studio in dark mode](docs/images/studio-dark.png)
 
@@ -31,6 +31,7 @@ MOSS Image Studio is a desktop app for the open [MOSS-Image](https://github.com/
 - **Wallpaper of the day.** Optionally makes a fresh wallpaper every morning from your prompts, varied by the prompt enhancer, and sets it. It's off until you turn it on.
 - **AI upscaling.** Real-ESRGAN makes screen panoramas sharp instead of soft when they're enlarged to full resolution. **Upscale** also makes a 2x or 4x copy of any picture.
 - **Gallery.** Browse everything you've made, search by prompt, filter by model. Right-click a picture to reuse its settings, edit it, describe it or open it. New pictures appear by themselves within a few seconds, even ones made by wallpaper of the day or phone access. It also lists the photos sent from phones.
+- **Runs without an NVIDIA card (new in 2.00b).** On AMD or Intel graphics, integrated ones too, the app uses the Vulkan build of its engines; with no usable graphics chip it uses the processor. The installer and **Check for updates** pick the right build for the computer, and time estimates learn how fast it is. See [Without an NVIDIA card](#without-an-nvidia-card).
 - **Picture wall (new in 1.13).** A website with all your pictures in one continuous wall, always on while the app is open, at `http://127.0.0.1:19123/`. Click a picture for its own page, with its prompt, settings and other pictures from the same prompt. It only shows pictures: nothing can be changed through it. Other devices can open it while phone access is on, with the same password.
 - **Improve a prompt.** Turns a short idea into a detailed prompt, locally (Qwen 3.5) or with Gemini.
 - **Queue, variations and compare.** Queue several pictures to run one after another, make 4 variations with different seeds, or **compare models** with the same prompt side by side.
@@ -106,9 +107,44 @@ Same seed, one word changed (*orange cat* to *black cat*):
 **Windows** (the main version, built and tested on this setup):
 
 - Windows 10 or 11, 64-bit.
-- An NVIDIA graphics card, ideally with 16 GB of memory; it's built and tested on an RTX 4070 Ti SUPER. On smaller cards the installer may fall back to a smaller model; see *Troubleshooting*.
+- Graphics: an NVIDIA graphics card is fastest, ideally with 16 GB of memory; it's built and tested on an RTX 4070 Ti SUPER. On smaller cards the installer may fall back to a smaller model; see *Troubleshooting*. AMD and Intel graphics (integrated ones too) and computers without a usable graphics chip work as well, much more slowly; see [Without an NVIDIA card](#without-an-nvidia-card).
+- At least 16 GB of memory (RAM). Without an NVIDIA card the models use the computer's own memory, so 32 GB is recommended there.
 - About 13 GB of free disk space for the engine and MOSS-Image, plus 8.6 GB for FLUX and 14 GB for Qwen if you add them.
 - An internet connection for the one-time download.
+
+### Without an NVIDIA card
+
+New in 2.00b. The engines come in three builds, and the installer picks one for the computer:
+
+| The computer has | Build | Speed |
+| --- | --- | --- |
+| An NVIDIA graphics card | CUDA | Fastest: seconds to a minute or two per picture |
+| AMD or Intel graphics, including integrated graphics | Vulkan | Minutes per picture; how many depends on the chip |
+| No usable graphics chip | CPU only | Similar to a small integrated chip: minutes even for small pictures |
+
+Measured on one of the slowest integrated chips there is, the Radeon graphics built into a Ryzen 5 7600X desktop processor (2 graphics cores), with 64 GB of memory:
+
+| Job | Radeon in a Ryzen 5 7600X (Vulkan) | The Ryzen 5 7600X processor alone |
+| --- | --- | --- |
+| FLUX.2 Klein, 512 × 512 | 2.4 min | 2.5 min |
+| FLUX.2 Klein, 768 × 768 | 4.3 min | not measured |
+| FLUX.2 Klein edit with a reference picture, 512 × 512 | 3.7 min | not measured |
+| MOSS-Image, 256 × 256 (50 steps) | 13.7 min | not measured |
+| AI upscale, 512 × 512 to 2048 × 2048 | 4.2 min | not measured |
+| Write prompt from a picture (Qwen 3.5) | 1 min | not measured |
+| Improve a prompt (Qwen 3.5) | 41 s | not measured |
+| Text check, read and find (Qwen3-VL) | 1 min | not measured |
+
+For comparison, an RTX 4070 Ti SUPER makes that MOSS-Image test picture in 10 seconds. Newer laptop chips, such as AMD's Radeon 780M and 890M (12 to 16 graphics cores) or Intel Arc graphics, should be several times faster than this one, but they haven't been tested yet.
+
+Tips for slower computers:
+- **Pick a fast model.** FLUX.2 Klein (4 steps) and Z-Image Turbo (8 steps) are much quicker than MOSS-Image (50 steps) or Qwen Image (40 steps). Add them with `download-models.ps1`.
+- **Start at Standard size (~1 MP).** Time grows faster than the picture size. To fill a big screen, make it smaller and let **Scale up** enlarge it.
+- **The time estimate learns.** Before the first picture it's a rough guess; after each picture it's based on how fast this computer really is.
+- **Memory is shared.** Integrated graphics use the computer's own memory, and Windows lets them use about half of it. With 16 GB, close other big programs and keep to smaller sizes.
+- **The prompt tools work too.** Improve, Write prompt and the text check use the same build of llama.cpp; on the chip above each took under a minute.
+
+If the engines came from another computer (for example a copied folder), the app says so in its status line, and **More ▾ > Check for updates** offers the build this computer needs. The old engines are kept, and **Undo last image-engine update** puts the previous image engine back.
 
 **Mac** (new in 1.8; see [On a Mac](#on-a-mac-apple-silicon)):
 
@@ -366,6 +402,8 @@ It makes one small picture through the app and writes `selftest-result.json`.
   - Restart Windows if it has been running for days. Some Windows services slowly hold on to more and more memory, and the engine checks how much Windows can still promise before it starts.
 
   Pictures over 2 MP are already decoded in tiles to save memory.
+- **Pictures take a very long time.** Without an NVIDIA card that's expected; see [Without an NVIDIA card](#without-an-nvidia-card) for faster choices. If the computer does have an NVIDIA card, check that the status line doesn't say the engine is built for other graphics; **Check for updates** fixes that.
+- **The status line says the engine is built for other graphics.** The engines in `bin` and `llm-bin` don't match this computer's graphics. Use **More ▾ > Check for updates** and install the switch it offers (about 30-40 MB for AMD, Intel or CPU-only builds, about 1 GB for NVIDIA).
 - **Antivirus warning about the `.exe`.** Some antivirus tools are wary of programs packaged with PyInstaller. You can build it yourself (see above) or run from source.
 - **The installer fell back to the GGUF model.** The app and launcher expect the int8 model (`moss_image_sft_int8_convrot.safetensors`). Change the MOSS model file name in `PROFILES` near the top of `moss_gui.py`, and in `MOSS Image.bat`.
 - **A model is marked *(not downloaded)*, or Edit says files are missing.** Run `download-models.ps1` and pick that model or the MOSS editing add-on.

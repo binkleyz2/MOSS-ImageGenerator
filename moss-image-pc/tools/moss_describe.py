@@ -77,6 +77,7 @@ def local_options(root):
 
 
 def describe_local(root, model, projector, picture, style="Detailed", timeout=300):
+    timeout *= P.slowness(root)
     llama = root / "llm-bin" / P.exe("llama-mtmd-cli")
     with tempfile.TemporaryDirectory() as tmp:
         img = Path(tmp) / "picture.jpg"
@@ -147,6 +148,7 @@ def _reply_from_cli(stdout):
 
 
 def enhance_local(root, model, idea, style="Detailed", timeout=300):
+    timeout *= P.slowness(root)
     cmd = [str(root / "llm-bin" / P.exe("llama-cli")), "-m", str(model),
            "-sys", ENHANCE_SYSTEM.format(length=ENHANCE_LENGTH.get(style, ENHANCE_LENGTH["Detailed"])),
            "-p", idea, "-st", "-rea", "off", "-ngl", "99", "--temp", "0.7", "-n", "800", "-c", "4096",
@@ -196,6 +198,7 @@ def text_reader(root):
 
 def read_text_local(root, model, projector, picture, timeout=240):
     """The lines of text a local vision model reads in a picture ([] if none)."""
+    timeout *= P.slowness(root)
     llama = root / "llm-bin" / P.exe("llama-mtmd-cli")
     with tempfile.TemporaryDirectory() as tmp:
         img = Path(tmp) / "picture.jpg"
@@ -284,6 +287,7 @@ def locate_text(root, model, projector, picture, phrase, timeout=240):
     """Where a piece of text is in a picture: (x0, y0, x1, y1) in the picture's pixels, or None.
     Qwen3-VL answers in 0-1000 coordinates relative to the picture; numbers above 1000 are taken as pixels
     of the copy it was shown."""
+    timeout *= P.slowness(root)
     llama = root / "llm-bin" / P.exe("llama-mtmd-cli")
     with Image.open(picture) as im:
         W, H = im.size

@@ -48,30 +48,50 @@ MODEL_SOURCES = {
     "qwen-image-2.1/mmproj-Qwen3VL-8B-Instruct-F16.gguf": "Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/main/mmproj-Qwen3VL-8B-Instruct-F16.gguf",
 }
 
-# Each engine's downloads for this system, as regular expressions over a release's file names.
-# Windows: CUDA 12 builds (plus the CUDA runtime for the image engine). macOS: Apple Silicon (Metal) builds;
-# the image engine's file name includes the macOS version it was built on, so any version matches.
-if P.IS_WIN:
-    _SD_FILES = lambda tag: [rf"sd-master-{re.escape(tag.rsplit('-', 1)[-1])}-bin-win-cuda12-x64\.zip",  # noqa: E731
-                             r"cudart-sd-bin-win-cu12-x64\.zip"]
-    _LLAMA_FILES = lambda tag: [rf"llama-{re.escape(tag)}-bin-win-cuda-12\.4-x64\.zip"]  # noqa: E731
-else:
-    _SD_FILES = lambda tag: [rf"sd-master-{re.escape(tag.rsplit('-', 1)[-1])}-bin-Darwin-macOS-[\d.]+-arm64\.zip"]  # noqa: E731
-    _LLAMA_FILES = lambda tag: [rf"llama-{re.escape(tag)}-bin-macos-arm64\.tar\.gz"]  # noqa: E731
+# Each engine's downloads for one kind of build (see moss_platform.engine_kind), as regular expressions over a
+# release's file names. Windows: NVIDIA = CUDA 12 builds (plus the CUDA runtime for the image engine);
+# vulkan = AMD and Intel graphics, integrated ones too; cpu = no usable graphics chip. macOS: Apple Silicon
+# (Metal) builds; the image engine's file name includes the macOS version it was built on, so any version matches.
+_WIN_SD = {"nvidia": ["cuda12"], "vulkan": ["vulkan"], "cpu": ["cpu"]}
+_WIN_LLAMA = {"nvidia": r"cuda-12\.4", "vulkan": "vulkan", "cpu": "cpu"}
+CUDART = "cudart-sd-bin-win-cu12-x64.zip"
+
+
+def _sd_files(tag, kind):
+    short = re.escape(tag.rsplit("-", 1)[-1])
+    if not P.IS_WIN:
+        return [rf"sd-master-{short}-bin-Darwin-macOS-[\d.]+-arm64\.zip"]
+    return ([rf"sd-master-{short}-bin-win-{_WIN_SD[kind][0]}-x64\.zip"]
+            + ([re.escape(CUDART)] if kind == "nvidia" else []))
+
+
+def _llama_files(tag, kind):
+    if not P.IS_WIN:
+        return [rf"llama-{re.escape(tag)}-bin-macos-arm64\.tar\.gz"]
+    return [rf"llama-{re.escape(tag)}-bin-win-{_WIN_LLAMA[kind]}-x64\.zip"]
 
 ENGINES = {
     "sd": dict(name="Image engine (stable-diffusion.cpp)", repo="leejet/stable-diffusion.cpp", folder="bin",
-               files=_SD_FILES, program="sd-cli"),
+               files=_sd_files, program="sd-cli"),
     "llama": dict(name="Describer engine (llama.cpp)", repo="ggml-org/llama.cpp", folder="llm-bin",
                   prereleases=True,          # llama.cpp marks its regular bNNNNN builds as pre-releases
-                  files=_LLAMA_FILES, program="llama-mtmd-cli"),
+                  files=_llama_files, program="llama-mtmd-cli"),
 }
 
 
-def pick_assets(key, tag, assets):
+def installed_kind(root, key="sd"):
+    """The kind of build installed for an engine. The describer follows the image engine when its own
+    build.txt doesn't say (describers installed before 2.00b were always NVIDIA builds, like the image engine)."""
+    folder = ENGINES[key]["folder"]
+    if key != "sd" and not P.recorded_kind(root, folder):
+        return P.engine_kind(root)
+    return P.engine_kind(root, folder)
+
+
+def pick_assets(key, tag, assets, kind=None):
     """The release files this system needs for an engine (list of asset dicts), or None if any is missing."""
     chosen = []
-    for pattern in ENGINES[key]["files"](tag):
+    for pattern in ENGINES[key]["files"](tag, kind or P.engine_kind(None)):
         match = next((a for n, a in sorted(assets.items(), reverse=True) if re.fullmatch(pattern, n)), None)
         if not match:
             return None
@@ -215,8 +235,8 @@ def _tag_number(tag):
     return int(digits) if digits.isdigit() else -1
 
 
-def latest_release(key):
-    """(tag, assets by name) of the newest release that has this engine's Windows CUDA files.
+def latest_release(key, kind=None):
+    """(tag, assets by name) of the newest release that has this engine's files for this kind of build.
     GitHub's "latest" marker isn't used: llama.cpp's can point at an unrelated release."""
     eng = ENGINES[key]
     url = f"https://api.github.com/repos/{eng['repo']}/releases?per_page=15"
@@ -228,47 +248,60 @@ def latest_release(key):
         if rel.get("draft") or (rel.get("prerelease") and not eng.get("prereleases")) or _tag_number(tag) < 0:
             continue
         assets = {a["name"]: a for a in rel.get("assets", [])}
-        if pick_assets(key, tag, assets) and (best is None or _tag_number(tag) > _tag_number(best[0])):
+        if pick_assets(key, tag, assets, kind) and (best is None or _tag_number(tag) > _tag_number(best[0])):
             best = (tag, assets)
     if not best:
-        raise IOError(f"no recent release has the {'Windows CUDA' if P.IS_WIN else 'macOS Apple Silicon'} files")
+        raise IOError(f"no recent release has the files for {P.KIND_NAMES[kind or P.engine_kind(None)]}")
     return best
 
 
-def install_item(key):
-    """An update item for installing an engine that isn't on this PC yet (e.g. the describer)."""
-    tag, assets = latest_release(key)
-    files = pick_assets(key, tag, assets)
-    return dict(key=key, status="update", mine=None, tag=tag, assets=files,
+def _download_size(files, folder):
+    """Bytes to download; the CUDA runtime is reused when the image engine already has it."""
+    reuse = all((folder / d).exists() for d in CUDA_DLLS)
+    return sum(a["size"] for a in files if not (a["name"] == CUDART and reuse))
+
+
+def install_item(key, kind=None, root=None):
+    """An update item for installing an engine that isn't on this PC yet (e.g. the describer), as the same kind
+    of build as the image engine."""
+    kind = kind or (P.engine_kind(root) if root else P.engine_kind(None))
+    tag, assets = latest_release(key, kind)
+    files = pick_assets(key, tag, assets, kind)
+    return dict(key=key, status="update", mine=None, tag=tag, kind=kind, assets=files,
                 size=sum(a["size"] for a in files), detail="")
 
 
-def check_engines(root, say):
+def check_engines(root, say, want=None):
+    """Update items for the installed engines. want = the kind of build this computer needs (from
+    moss_platform.graphics_kind); when it differs from what's installed, switching to it is offered."""
     results = []
     for key, eng in ENGINES.items():
         if not (root / eng["folder"]).exists():
             continue
         say(f"Checking {eng['name']}...")
-        mine = installed_tag(root, key)
+        mine, have = installed_tag(root, key), installed_kind(root, key)
+        kind = want or have
         try:
-            tag, assets = latest_release(key)
-            files = pick_assets(key, tag, assets)
+            tag, assets = latest_release(key, kind)
+            files = pick_assets(key, tag, assets, kind)
             if not files:
-                results.append(dict(key=key, status="error", mine=mine, tag=tag, size=0,
+                results.append(dict(key=key, status="error", mine=mine, tag=tag, size=0, kind=kind,
                                     detail="the new release doesn't have the files for this computer yet"))
                 continue
-            newer = mine is None or _tag_number(tag) > _tag_number(mine)
-            size = sum(a["size"] for a in files if a["name"] != "cudart-sd-bin-win-cu12-x64.zip")
-            results.append(dict(key=key, status="update" if newer else "current", mine=mine, tag=tag,
-                                size=size, assets=files, detail=""))
+            switch = kind != have
+            newer = switch or mine is None or _tag_number(tag) > _tag_number(mine)
+            size = _download_size(files, root / "bin")
+            results.append(dict(key=key, status="update" if newer else "current", mine=mine, tag=tag, kind=kind,
+                                have=have, switch=switch, size=size, assets=files, detail=""))
         except Exception as e:
-            results.append(dict(key=key, status="error", mine=mine, tag=None, size=0, detail=str(e)))
+            results.append(dict(key=key, status="error", mine=mine, tag=None, size=0, kind=kind, detail=str(e)))
     return results
 
 
 def update_engine(root, item, say):
     """Download, unpack and swap in a new engine. The old one is kept as <folder>-previous."""
     key, eng = item["key"], ENGINES[item["key"]]
+    kind = item.get("kind") or installed_kind(root, key)
     folder = root / eng["folder"]
     staging = root / f"{eng['folder']}-update"
     new = root / f"{eng['folder']}-new"
@@ -278,16 +311,16 @@ def update_engine(root, item, say):
     new.mkdir()
     for asset in item["assets"]:
         name = asset["name"]
-        if name == "cudart-sd-bin-win-cu12-x64.zip" and all((folder / d).exists() for d in CUDA_DLLS):
+        if name == CUDART and all((root / "bin" / d).exists() for d in CUDA_DLLS):
             for d in CUDA_DLLS:                      # same CUDA 12 runtime: reuse instead of 560 MB download
-                shutil.copy2(folder / d, new / d)
+                shutil.copy2(root / "bin" / d, new / d)
             continue
         digest = (asset.get("digest") or "").replace("sha256:", "") or None
         zip_path = staging / name
         _download(asset["browser_download_url"], zip_path, asset["size"], digest, say, name)
         say(f"Unpacking {name}...")
         unpack(zip_path, new)
-    if key == "llama":
+    if key == "llama" and kind == "nvidia":
         for d in CUDA_DLLS:
             if (root / "bin" / d).exists():
                 shutil.copy2(root / "bin" / d, new / d)
@@ -300,9 +333,8 @@ def update_engine(root, item, say):
             shutil.move(str(p), str(new / p.name))
     if not P.IS_WIN:
         make_runnable(new)
-    old_build = (folder / "build.txt").read_text(encoding="utf-8").split() if (folder / "build.txt").exists() else []
-    prefix = [w for w in old_build if not (w.startswith("master-") or (w.startswith("b") and w[1:].isdigit()))]
-    (new / "build.txt").write_text(" ".join(prefix + [item["tag"]]) + "\r\n", encoding="utf-8")
+    words = [kind, item["tag"]] if P.IS_WIN else [item["tag"]]       # e.g. "vulkan master-1173-95bb623"
+    (new / "build.txt").write_text(" ".join(words) + "\r\n", encoding="utf-8")
     say("Switching to the new version...")
     if folder.exists():                              # an update: keep the old one for undo
         shutil.rmtree(previous, ignore_errors=True)

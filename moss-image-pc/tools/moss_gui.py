@@ -38,7 +38,7 @@ import moss_refs as R
 import moss_updates as U
 import moss_extras as X
 
-__version__ = "1.13.0"
+__version__ = "2.00b"
 FROZEN = getattr(sys, "frozen", False)          # True when running as the packaged .exe
 RESOURCES = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))   # bundled icon
 
@@ -177,6 +177,9 @@ DARK = dict(bg="#1f2023", field="#2b2d31", fg="#e8e8e8", hint="#a0a4ab", error="
 
 QUEUE_IDS = itertools.count(1)    # an id for each queued request (phone access removes them by id)
 SPEED = {}        # model key -> how much slower (>1) or faster this computer is than the reference PC
+ENGINE_KIND = P.engine_kind(ROOT)        # which engine build is installed (see moss_platform.engine_kind)
+# How much slower than the reference PC each kind of build usually is, until this computer has made pictures.
+FIRST_GUESS = {"nvidia": 1.0, "metal": 6.0, "vulkan": 30.0, "cpu": 60.0}
 
 
 def base_secs(w, h, profile, editing=False, ref_px=0):
@@ -196,7 +199,7 @@ def learn_speed(key, secs, w, h, editing=False, ref_px=0):
     odd run doesn't swing it)."""
     expected = base_secs(w, h, PROFILES[key], editing, ref_px)
     if secs > 3 and expected > 0:
-        ratio = max(0.2, min(50.0, secs / expected))
+        ratio = max(0.2, min(1000.0, secs / expected))   # integrated graphics can be 100+ times slower
         old = SPEED.get(key)
         SPEED[key] = ratio if old is None else round(old * 0.6 + ratio * 0.4, 3)
 
@@ -207,11 +210,13 @@ def estimate(w, h, profile=None, editing=False, ref_px=0):
     if profile.get("cloud"):
         return "usually 10-40 s"
     key = next((k for k, p in PROFILES.items() if p is profile), None)
-    factor = SPEED.get(key) or (1.0 if P.IS_WIN else 6.0)          # a first guess for a Mac
+    factor = SPEED.get(key) or FIRST_GUESS.get(ENGINE_KIND, 1.0)
     secs = base_secs(w, h, profile, editing, ref_px) * factor
     if secs < 50:
         return "under a minute"
     mins = secs / 60
+    if mins >= 90:
+        return f"about {mins / 60:.1f} hours".replace(".0 hours", " hours")
     return f"about {mins:.0f} min" if mins >= 1.5 else "about 1 min"
 
 
@@ -377,7 +382,7 @@ UPSCALE_OVERLAP = 32              # extra context around each piece so the joins
 
 def _upscale_once(src, dest):
     cmd = [str(SD_CLI), "-M", "upscale", "--upscale-model", str(UPSCALER), "-i", str(src), "-o", str(dest)]
-    run = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, timeout=1800,
+    run = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, timeout=1800 * P.slowness(ROOT),
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if run.returncode != 0 or not Path(dest).exists():
         text = (run.stdout + b"\n" + run.stderr).decode("utf-8", "replace")
@@ -622,7 +627,7 @@ def redraw_area(full, box, words, prompt, key, seed, workdir, on_proc=None, stre
     for option, rel in profile["files"].items():
         cmd += [option, str(MODELS / rel)]
     cmd += ["--cfg-scale", str(profile["cfg"]), "--steps", str(profile["steps"]), "-W", str(rw), "-H", str(rh),
-            "-s", str(seed), *P.OFFLOAD_ARGS, "-i", str(init), "--mask", str(mask_file), "--strength", str(strength),
+            "-s", str(seed), *P.offload_args(ROOT), "-i", str(init), "--mask", str(mask_file), "--strength", str(strength),
             "-p", text, "-o", str(out)]
     if profile["sampler"]:
         cmd += ["--sampling-method", profile["sampler"]]
@@ -750,6 +755,7 @@ class Studio:
             self.root.after(800, self.autostart_remote)
             self.root.after(900, self.keep_wall)
             self.root.after(5000, self.quiet_update_check)
+            self.root.after(6000, self.check_graphics)
             U.remove_old_app()
 
     def quiet_update_check(self):
@@ -768,6 +774,23 @@ class Studio:
                 pass
             if found:
                 self.events.put(("updates", found))
+        threading.Thread(target=work, daemon=True).start()
+
+    def check_graphics(self):
+        """Windows: if the installed engines are built for other graphics than this computer has (for example a
+        folder copied from a PC with an NVIDIA card), say so; Check for updates offers the right build."""
+        if not P.IS_WIN or not SD_CLI.exists():
+            return
+
+        def work():
+            try:
+                kind = P.graphics_kind()
+            except Exception:
+                return
+            if kind != ENGINE_KIND:
+                self.events.put(("notice", f"The image engine is the build for {P.KIND_NAMES[ENGINE_KIND]}, but this "
+                                           f"computer has {P.HAS_GRAPHICS[kind]}"
+                                           ". Use More ▾ > Check for updates to switch."))
         threading.Thread(target=work, daemon=True).start()
 
     def autostart_remote(self):
@@ -898,7 +921,7 @@ class Studio:
                  authors=self.authors.get(), copyright=self.copyright.get(), tags=self.tags.get(),
                  aspect=self.aspect.get(), tier=self.tier.get(), width=self.width.get(), height=self.height.get(),
                  upscale=self.upscale.get(), split=self.split.get(), theme=self.theme.get(),
-                 text_check=self.text_check.get(), speed=dict(SPEED),
+                 text_check=self.text_check.get(), speed=dict(SPEED), speed_engine=ENGINE_KIND,
                  model=self.model_key, geometry=self.root.geometry(),
                  sections=dict(left=self.left_stack.chosen(), right=self.right_stack.chosen()))
         try:
@@ -1311,7 +1334,8 @@ class Studio:
         self.fmt.set(s.get("fmt", "png"))
         self.save_txt.set(s.get("save_txt", True))
         self.text_check.set(s.get("text_check", True))
-        SPEED.update(s.get("speed", {}))
+        if s.get("speed_engine", "nvidia" if P.IS_WIN else "metal") == ENGINE_KIND:   # speeds from another build don't apply
+            SPEED.update(s.get("speed", {}))
         self.authors.set(s.get("authors", ""))
         self.copyright.set(s.get("copyright", ""))
         self.tags.set(s.get("tags", "MOSS-Image"))
@@ -2021,7 +2045,7 @@ class Studio:
         for option, rel in files.items():
             cmd += [option, str(MODELS / rel)]
         cmd += ["--cfg-scale", str(cfg), "--steps", str(steps),
-                "-H", str(h), "-W", str(w), "-s", str(seed), *P.OFFLOAD_ARGS]
+                "-H", str(h), "-W", str(w), "-s", str(seed), *P.offload_args(ROOT)]
         sampler = adv["sampler"] if not use_edit else profile["sampler"]
         if sampler:
             cmd += ["--sampling-method", sampler]
@@ -2254,6 +2278,9 @@ class Studio:
                         box.put(("ok", fn()))
                     except Exception as e:
                         box.put(("err", e))
+                elif kind == "notice":
+                    if not self.job:
+                        self.status.configure(text=data)
                 elif kind == "updates":
                     if not self.job:
                         self.status.configure(text="Updates available: " + ", ".join(data)
@@ -2776,7 +2803,7 @@ class Studio:
             try:
                 if kind == "get-local":
                     q.put(("status", "Getting the local describer..."))
-                    U.update_engine(ROOT, U.install_item("llama"), lambda m: q.put(("status", m)))
+                    U.update_engine(ROOT, U.install_item("llama", root=ROOT), lambda m: q.put(("status", m)))
                     q.put(("installed", None))
                     return
                 if kind == "local":
@@ -2835,7 +2862,7 @@ class Studio:
                         return
                     self.settings["describe_cloud_ok"] = True
             if kind == "get-local" and not messagebox.askokcancel(
-                    "Local describer", "This downloads llama.cpp (about 360 MB) from its official GitHub "
+                    "Local describer", f"This downloads llama.cpp ({'about 360 MB' if ENGINE_KIND == 'nvidia' else 'about 40 MB'}) from its official GitHub "
                     "releases into the llm-bin folder. It uses the Qwen vision files you already have. "
                     "Continue?", parent=win):
                 return
@@ -2907,6 +2934,9 @@ class Studio:
                     what = {"current": f"up to date ({mine})",
                             "update": f"update: {mine} -> {it.get('tag')} ({U.fmt_size(it['size'])})",
                             "error": f"couldn't check: {it['detail']}"}[it["status"]]
+                    if it.get("switch") and it["status"] == "update":
+                        what = (f"switch to the build for {P.KIND_NAMES[it['kind']]}, {it.get('tag')} "
+                                f"({U.fmt_size(it['size'])}): this computer has {P.HAS_GRAPHICS[it['kind']]}")
                 else:
                     label = it["rel"]
                     what = {"current": "up to date", "update": f"changed at the source ({U.fmt_size(it['size'])})",
@@ -2926,8 +2956,10 @@ class Studio:
         def check_worker():
             try:
                 say = lambda m: q.put(("status", m))
-                items = ([U.check_app(__version__)] if U.can_update_app() else []) + U.check_engines(ROOT, say) \
-                    + U.check_models(ROOT, say)
+                say("Checking this computer's graphics...")
+                want = P.graphics_kind() if P.IS_WIN else None
+                items = ([U.check_app(__version__)] if U.can_update_app() else []) \
+                    + U.check_engines(ROOT, say, want) + U.check_models(ROOT, say)
                 q.put(("checked", items))
             except Exception as e:
                 q.put(("failed", f"Couldn't check for updates: {e}"))
@@ -2945,7 +2977,7 @@ class Studio:
                 out = Path(tempfile.mkdtemp(prefix="moss-selftest-"))
                 cmd = [sys.executable, "--selftest", str(out)] if FROZEN else \
                       [sys.executable, str(Path(__file__).resolve()), "--selftest", str(out)]
-                subprocess.run(cmd, timeout=600, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                subprocess.run(cmd, timeout=600 * P.slowness(ROOT), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 try:
                     return json.loads((out / "selftest-result.json").read_text(encoding="utf-8")).get("ok", False)
                 except Exception:
@@ -3003,6 +3035,7 @@ class Studio:
         def on_installed(result):
             done, problems = result
             busy(False)
+            self.engine_changed()
             self.refresh_model_list()
             text = ("Installed:\n  " + "\n  ".join(done) if done else "Nothing was installed.")
             if problems:
@@ -3021,6 +3054,7 @@ class Studio:
                 return
             try:
                 U.undo_engine(ROOT, "sd")
+                self.engine_changed()
                 messagebox.showinfo("Undo", "The previous image engine is back.", parent=win)
             except Exception as e:
                 messagebox.showerror("Undo", str(e), parent=win)
@@ -3033,6 +3067,16 @@ class Studio:
                                  failed=lambda m: (busy(False), status.configure(text=m)),
                                  installed=on_installed), win)
         check()
+
+    def engine_changed(self):
+        """After an engine install or undo: speeds learned with a different kind of build don't apply."""
+        global ENGINE_KIND
+        kind = P.engine_kind(ROOT)
+        if kind != ENGINE_KIND:
+            ENGINE_KIND = kind
+            SPEED.clear()
+            self.save_settings()
+            self.update_size_label()
 
     def restart(self):
         """Close and start the (just updated) app again."""
