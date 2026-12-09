@@ -37,8 +37,9 @@ import moss_platform as P
 import moss_refs as R
 import moss_updates as U
 import moss_extras as X
+import moss_video as V
 
-__version__ = "2.00b"
+__version__ = "2.1.0"
 FROZEN = getattr(sys, "frozen", False)          # True when running as the packaged .exe
 RESOURCES = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))   # bundled icon
 
@@ -1165,7 +1166,8 @@ class Studio:
         self.preview = ttk.Label(pv, text="Your picture will appear here.", anchor="center")
         self.preview_wait = None
         self.preview.bind("<Configure>", lambda e: self.show_preview_soon())
-        self.preview.bind("<Double-Button-1>", lambda e: self.current and self.open_path(self.current))
+        self.preview.bind("<Double-Button-1>", lambda e: self.current and self.open_path(
+            V.video_for(self.current) or self.current))
         self.file_label = ttk.Label(pv, text="", style="Hint.TLabel")
         btns = ttk.Frame(pv)
         btns2 = ttk.Frame(pv)
@@ -1181,7 +1183,8 @@ class Studio:
         up_btn = ttk.Button(btns, text="Upscale \u25be")
         up_btn.configure(command=lambda: X.upscale_menu(self, up_btn))
         self.pic_buttons = [
-            ttk.Button(btns, text="Open", command=lambda: self.open_path(self.current)),
+            ttk.Button(btns, text="Open", command=lambda: self.open_path(V.video_for(self.current) or self.current)),
+            ttk.Button(btns, text="Animate...", command=lambda: V.open_dialog(self, self.current)),
             ttk.Button(btns, text="Show in folder", command=self.show_in_folder),
             ttk.Button(btns, text="Variation (same seed)", command=self.variation),
             ttk.Button(btns, text="Prompt from this", command=lambda: self.open_describe(self.current)),
@@ -1949,6 +1952,8 @@ class Studio:
 
     def launch(self, spec, interactive=True):
         """Run one request. Returns True if it started."""
+        if spec.get("video"):
+            return V.launch(self, spec, interactive)
         profile = PROFILES[spec["model"]]
         if interactive and not self.memory_ok(spec):
             return False
@@ -2249,9 +2254,10 @@ class Studio:
         self.events.put(("saving", job))
         say = lambda msg: self.events.put(("status", msg))  # noqa: E731
         try:
-            files = finish_files(job, say)
+            files = V.finish(job, say) if job.get("video") else finish_files(job, say)
         except Exception as e:
-            self.events.put(("done", (job, None, f"The picture was made but could not be saved: {e}")))
+            what = "video" if job.get("video") else "picture"
+            self.events.put(("done", (job, None, f"The {what} was made but could not be saved: {e}")))
             return
         if (job.get("spec") or {}).get("text_check"):
             job["text"] = check_text(job, files[0], say)
@@ -2298,6 +2304,8 @@ class Studio:
         self.root.after(100, self.poll_events)
 
     def on_engine_line(self, line):
+        if self.job and self.job.get("video") and V.on_line(self, self.job, line):
+            return
         m = PROGRESS_RE.search(line)
         if m and ("it/s" in line or "s/it" in line):
             step, total = int(m.group(1)), int(m.group(2))
@@ -2311,7 +2319,7 @@ class Studio:
             return  # model loading progress: too chatty for the log
         if "get_learned_condition" in line or "loading tensors" in line:
             self.status.configure(text="Loading the models and reading the prompt...")
-        elif "decoding" in line and "latent" in line:
+        elif "decoding" in line and "latent" in line and not (self.job or {}).get("video"):
             self.status.configure(text="Finishing the picture...")
         self.log_lines.append(line)
         self.log_lines = self.log_lines[-300:]
@@ -2331,7 +2339,8 @@ class Studio:
             self.queue_running = False             # Cancel also stops the queue
             return
         if error:
-            self.status.configure(text="No picture was made." if files is None else "Problem saving.")
+            self.status.configure(text=("No video was made." if job.get("video") else "No picture was made.")
+                                  if files is None else "Problem saving.")
             log = "\n".join(self.log_lines)
             if MEMORY_ERROR_RE.search(log):
                 self.status.configure(text="Not enough memory for this size.")
@@ -2355,10 +2364,12 @@ class Studio:
         extra = f" ({len(files) - 1} screen pictures too)" if len(files) > 1 else ""
         self.status.configure(text=f"Done in {secs // 60}:{secs % 60:02d}.{extra}{note}")
         self.progress["value"] = 100
-        if job.get("engine_secs") and not job.get("fix"):
+        if job.get("video"):
+            V.learn(self.settings, job)
+        elif job.get("engine_secs") and not job.get("fix"):
             learn_speed(job["model"], job["engine_secs"], job["w"], job["h"],
                         bool(spec.get("editing")) and not spec.get("mask"), job.get("ref_px", 0))
-        if not job.get("cloud"):     # cloud pictures have no seed to reuse
+        if not job.get("cloud") and not job.get("video"):     # cloud pictures have no seed to reuse
             self.settings.update(last_seed=job["seed"], last_w=job["w"], last_h=job["h"],
                                  last_shape=job["shape"], last_tier=job["tier"], last_model=job["model"])
         self.save_settings()
@@ -2519,9 +2530,13 @@ class Studio:
     # ---------------- picture and details ----------------
     def show_picture(self, path):
         self.current = Path(path)
-        self.file_label.configure(text=str(self.current))
+        video = V.video_for(self.current)
+        self.file_label.configure(text=f"{video}   (a still from this video: Open plays it)" if video
+                                  else str(self.current))
         for b in self.pic_buttons + [self.save_meta_btn, self.revert_btn]:
             b.state(["!disabled"])
+        if video:                       # its prompt describes motion, not a picture
+            self.pic_buttons[3].state(["disabled"])
         self.show_preview()
         self.load_meta(self.current)
 

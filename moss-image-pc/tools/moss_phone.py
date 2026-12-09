@@ -58,6 +58,13 @@ def clamp(value, low, high, kind=int, default=None):
         return default
 
 
+def model_name(key):
+    """A model's name for the queue lists (pictures and videos)."""
+    gm = G()
+    p = gm.PROFILES.get(key)
+    return p["name"] if p else (gm.V.model_name(key) or "")
+
+
 def price_for(spec):
     """Google's price for one Nano Banana picture of this request."""
     if spec["editing"] and spec.get("edit_src"):
@@ -146,7 +153,20 @@ class Pictures:
                     authors=meta.get("authors", ""), width=size[0], height=size[1],
                     bytes=path.stat().st_size, mtime=int(path.stat().st_mtime),
                     reuse=dict(model=model, w=w, h=h, seed=seed, shape=shape, tier=tier),
-                    words=D.quoted_text(prompt or ""), screen_parts=sorted(parts))
+                    words=D.quoted_text(prompt or ""), screen_parts=sorted(parts), video=self.video_info(path))
+
+    def video_info(self, still):
+        """The video a still belongs to, for the phone: its name and size, or None."""
+        v = G().V.video_for(still)
+        if not v:
+            return None
+        return dict(name=self.name_of(still), file=v.name, bytes=v.stat().st_size,
+                    type="video/mp4" if v.suffix.lower() == ".mp4" else "video/webm")
+
+    def video(self, name):
+        """The video file for a still's name (the phone only names pictures), or None."""
+        path = self.resolve(name)
+        return G().V.video_for(path) if path else None
 
     def picture(self, name, kind):
         """The file to send: the picture itself ("full"), or a smaller copy (see COPIES)."""
@@ -221,23 +241,26 @@ class Bridge(Pictures):
             if job:
                 spec = job.get("spec") or {}
                 status = app.status.cget("text")
-                drawing = status.startswith("Drawing") and str(app.progress.cget("mode")) == "determinate"
+                drawing = status.startswith(("Drawing", "Animating")) and str(app.progress.cget("mode")) == "determinate"
                 current = dict(label=spec.get("label") or "", prompt=job.get("prompt", "")[:300],
                                model=job["profile"]["name"], w=job.get("w"), h=job.get("h"),
                                elapsed=round(now - (spec.get("t0") or app.started)),
                                progress=round(float(app.progress["value"]), 1) if drawing else None,
                                phone=bool(spec.get("phone")), fix=bool(job.get("fix")),
-                               estimate=gm.estimate(job["w"], job["h"], job["profile"],
-                                                    bool(spec.get("editing")) and not spec.get("mask")))
+                               video=bool(job.get("video")),
+                               estimate=gm.V.estimate_text(app.settings, job["quality"], job["frames"], job["w"],
+                                                           job["h"]) if job.get("video") else
+                               gm.estimate(job["w"], job["h"], job["profile"],
+                                           bool(spec.get("editing")) and not spec.get("mask")))
             waiting = [dict(qid=s.get("qid"), label=s.get("label") or X().auto_label(s),
-                            model=gm.PROFILES[s["model"]]["name"], phone=bool(s.get("phone")))
+                            model=model_name(s["model"]), phone=bool(s.get("phone")))
                        for s in app.queue]
             finished = []
             for spec, file, error in reversed(app.queue_done[-40:]):
                 name = self.name_of(file) if file else None
                 finished.append(dict(label=spec.get("label") or X().auto_label(spec), name=name,
                                      error=error if not file else None,
-                                     model=gm.PROFILES.get(spec.get("model"), {}).get("name", "")))
+                                     model=model_name(spec.get("model"))))
             self.snapshot = dict(
                 status=app.status.cget("text"), busy=self.busy(), job=current, queue=waiting,
                 queue_running=bool(app.queue_running), finished=finished,
@@ -288,8 +311,58 @@ class Bridge(Pictures):
                 wall=app.wall_server.port if app.wall_server else 0,
                 pc=dict(name=platform.node(), os=P.OS_NAME, version=gm.__version__,
                         screens=[dict(name=s["name"], w=s["w"], h=s["h"]) for s in app.screens]),
+                video=self.video_options(),
                 limits=dict(max_pixels=gm.MAX_PIXELS, photo_pixels=PHOTO_PIXELS, max_side=gm.MAX_SIDE, count=MAX_COUNT, refs=R.MOST))
         return self.call(build)
+
+    def video_options(self):
+        """What the phone needs for Animate. Window thread."""
+        V, root = G().V, G().ROOT
+        why = V.unsupported(root)
+        gone = [] if why else V.missing(root)
+        if gone and not why:
+            why = ("The video files aren't downloaded on the computer yet (" + V.DOWNLOAD_TEXT + "). Get them there: "
+                   "Animate... under the picture, then Get the video files.")
+        return dict(ready=not why, why=why, supported=not V.unsupported(root), lengths=list(V.LENGTHS), length=V.DEFAULT_LENGTH,
+                    qualities=[dict(key=k, name=q["name"], note=q["note"]) for k, q in V.QUALITIES.items()],
+                    quality=V.DEFAULT_QUALITY, motion=V.DEFAULT_MOTION, license=V.LICENSE,
+                    estimates={k: {n: V.estimate_text(self.app.settings, k, f, *V.size_for(832, 480))
+                                   for n, f in V.LENGTHS.items()} for k in V.QUALITIES})
+
+    def animate(self, params):
+        """Queue a short video that starts from a picture."""
+        src = self.need(params.get("name", ""))
+        V = G().V
+        quality = params.get("quality") if params.get("quality") in V.QUALITIES else V.DEFAULT_QUALITY
+        length = params.get("length") if params.get("length") in V.LENGTHS else V.DEFAULT_LENGTH
+        motion = str(params.get("motion", ""))[:2000].strip()
+        confirmed = set(params.get("confirmed") or [])
+
+        def work():
+            app, root = self.app, G().ROOT
+            why = V.problem(root, quality)
+            if why:
+                raise ApiError(why)
+            if "memory" not in confirmed:
+                warn = V.memory_warning(root)
+                if warn:
+                    raise ApiError(warn + ". Try anyway?", 409, confirm="memory")
+            label = "phone video: " + " ".join((motion or V.DEFAULT_MOTION).split())[:34]
+            spec = V.make_spec(app, src, motion, length, quality, label=label)
+            spec["phone"] = True
+            app.queue_add(spec, label=label)
+            ahead = len(app.queue) - 1 + (1 if app.job else 0)
+            if self.busy() == "tool":
+                self.pending_start = True
+                msg = "Your video will start when the computer finishes what it's doing."
+            else:
+                app.queue_start()
+                msg = (f"Your video is in the queue, after {ahead} other{'s' if ahead > 1 else ''}." if ahead
+                       else "Started.")
+            took = V.estimate_text(app.settings, quality, spec["frames"], spec["w"], spec["h"])
+            X().refresh_queue_window(app)
+            return dict(message=f"{msg} It takes {took}; it appears in the gallery when it's done.")
+        return self.call(work)
 
     def tokens(self, text):
         try:
@@ -337,7 +410,8 @@ class Bridge(Pictures):
         page = items[offset:offset + limit]
         return dict(total=len(items), offset=offset,
                     items=[dict(name=self.name_of(it["path"]), prompt=it["prompt"][:400], title=it["title"],
-                                model=it["model"], mtime=int(it["mtime"])) for it in page])
+                                model=it["model"], mtime=int(it["mtime"]),
+                                video=bool(G().V.video_for(it["path"]))) for it in page])
 
     # ---------------- sizes ----------------
     def new_size(self, key, q):
@@ -644,6 +718,9 @@ class Bridge(Pictures):
             raise ApiError("That picture is being used for a picture (or waiting to be). Try again when it's done.",
                            409)
         extras = [path.with_suffix(".txt")] + list(X().screen_parts(path).values())
+        video = G().V.video_for(path)
+        if video:
+            extras.append(video)
         P.move_to_trash(path)
         for extra in extras:
             if extra.exists():

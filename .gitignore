@@ -23,6 +23,10 @@ moss-image-install-log.txt
 *.before-*
 *.tmp
 *.engine.png
+*.engine.mp4
+
+# FFmpeg for videos (downloaded by the app)
+moss-image-pc/ffmpeg/
 
 # Engine backups and update staging
 moss-image-pc/bin-old-*/

@@ -300,17 +300,20 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", cache or "no-store")
+        self._safety_headers()
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def _safety_headers(self):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy",
                          "default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; "
                          "connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
-        for k, v in (headers or {}).items():
-            self.send_header(k, v)
-        self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(data)
 
     def _json(self, code, obj):
         self._send(code, json.dumps(obj), "application/json")
@@ -370,6 +373,47 @@ class _Handler(BaseHTTPRequestHandler):
             safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in path.name)
             headers["Content-Disposition"] = f'attachment; filename="{safe}"'
         return self._send(200, path.read_bytes(), ctype, headers, cache=cache)
+
+    def _video(self, path, download=False):
+        """A video, sent in pieces when the player asks for a byte range (iPhones always do), so it can start
+        playing and jump around without loading the whole file."""
+        if not path:
+            return self._send(404, "Not found", "text/plain")
+        size = path.stat().st_size
+        start, end, code = 0, size - 1, 200
+        m = re.match(r"bytes=(\d*)-(\d*)$", (self.headers.get("Range") or "").strip())
+        if m and (m.group(1) or m.group(2)):
+            if m.group(1):
+                start = int(m.group(1))
+                end = min(int(m.group(2)), size - 1) if m.group(2) else size - 1
+            else:
+                start = max(0, size - int(m.group(2)))
+            if start > end:
+                return self._send(416, "", "text/plain", {"Content-Range": f"bytes */{size}"})
+            code = 206
+        self.send_response(code)
+        self.send_header("Content-Type", "video/mp4" if path.suffix.lower() == ".mp4" else "video/webm")
+        self.send_header("Content-Length", str(end - start + 1))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "private, no-cache")
+        self._safety_headers()
+        if code == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        if download:
+            safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in path.name)
+            self.send_header("Content-Disposition", f'attachment; filename="{safe}"')
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        with open(path, "rb") as f:
+            f.seek(start)
+            left = end - start + 1
+            while left > 0:
+                block = f.read(min(1 << 20, left))
+                if not block:
+                    break
+                self.wfile.write(block)
+                left -= len(block)
 
     # ---- sign-in (shared with the picture wall) ----
     def _login_page(self, code=200, msg=""):
@@ -449,6 +493,8 @@ class _Handler(BaseHTTPRequestHandler):
                 name = unquote(url.path[len(prefix):])
                 return self._file(b.picture(name, kind), download="download" in q,
                                   cache="private, no-cache" if kind == "full" else "private, max-age=604800")
+        if url.path.startswith("/video/"):                 # named by its still, like the pictures
+            return self._video(b.video(unquote(url.path[len("/video/"):])), download="download" in q)
         return self._send(404, "Not found", "text/plain")
 
     def do_POST(self):
@@ -491,7 +537,7 @@ class _Handler(BaseHTTPRequestHandler):
             raise ApiError("Bad request.") from None
         routes = {"/api/make": b.make, "/api/cancel": b.cancel, "/api/queue": b.queue_action,
                   "/api/task": b.start_task, "/api/delete": b.delete, "/api/show": b.show,
-                  "/api/wallpaper": b.wallpaper,
+                  "/api/wallpaper": b.wallpaper, "/api/animate": b.animate,
                   "/api/wallpaper-restore": b.wallpaper_restore}
         fn = routes.get(url.path)
         if not fn:

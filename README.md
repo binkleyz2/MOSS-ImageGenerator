@@ -4,7 +4,7 @@
 
 **Make AI pictures on your own Windows PC: no cloud service, no account, no per-image cost.**
 
-MOSS Image Studio is a desktop app for the open [MOSS-Image](https://github.com/OpenMOSS/MOSS-Image) text-to-image model from OpenMOSS. It can also use **FLUX.2 Klein**, **FLUX.3 Image Klein**, **Z-Image Turbo** and **Qwen Image 2.1**, and it can **edit existing pictures** by instruction. Everything runs locally through [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp): fastest on an NVIDIA graphics card, and, new in 2.00b, also on AMD or Intel graphics (including the integrated graphics in most laptops) or on the processor alone, just more slowly. The optional **Nano Banana** cloud model runs on Google's servers with your own API key. Type what you want to see, pick a size, and the picture is made on your machine.
+MOSS Image Studio is a desktop app for the open [MOSS-Image](https://github.com/OpenMOSS/MOSS-Image) text-to-image model from OpenMOSS. It can also use **FLUX.2 Klein**, **FLUX.3 Image Klein**, **Z-Image Turbo** and **Qwen Image 2.1**, and it can **edit existing pictures** by instruction. Everything runs locally through [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp): fastest on an NVIDIA graphics card, and, new in 2.00b, also on AMD or Intel graphics (including the integrated graphics in most laptops) or on the processor alone, just more slowly. The optional **Nano Banana** cloud model runs on Google's servers with your own API key. New in 2.1.0, it can also **animate a picture** into a short video clip with Wan 2.2 (on an NVIDIA card). Type what you want to see, pick a size, and the picture is made on your machine.
 
 ![MOSS Image Studio in dark mode](docs/images/studio-dark.png)
 
@@ -31,6 +31,7 @@ MOSS Image Studio is a desktop app for the open [MOSS-Image](https://github.com/
 - **Wallpaper of the day.** Optionally makes a fresh wallpaper every morning from your prompts, varied by the prompt enhancer, and sets it. It's off until you turn it on.
 - **AI upscaling.** Real-ESRGAN makes screen panoramas sharp instead of soft when they're enlarged to full resolution. **Upscale** also makes a 2x or 4x copy of any picture.
 - **Gallery.** Browse everything you've made, search by prompt, filter by model. Right-click a picture to reuse its settings, edit it, describe it or open it. New pictures appear by themselves within a few seconds, even ones made by wallpaper of the day or phone access. It also lists the photos sent from phones.
+- **Animate a picture (new in 2.1.0).** Turn any picture into a short video clip (3 or 5 seconds, 16 frames a second) with [Wan 2.2](https://github.com/Wan-Video/Wan2.2) image-to-video, running on this PC. Describe the motion (*"rain falls, neon signs flicker, the camera slowly pushes in"*) and the clip starts from your picture. **Fast** takes about 3 minutes for 5 seconds on an RTX 4070 Ti SUPER with the 4-step [Lightning](https://huggingface.co/lightx2v/Wan2.2-Lightning) add-on; **Best** (30 steps) takes about 22 minutes and moves more. Clips are saved as `.mp4` with a still next to them, so they show in the gallery, on phones and on the picture wall. Needs an NVIDIA card with 16 GB, 32 GB of RAM or more, and a one-time 30 GB download. Apache-2.0.
 - **Runs without an NVIDIA card (new in 2.00b).** On AMD or Intel graphics, integrated ones too, the app uses the Vulkan build of its engines; with no usable graphics chip it uses the processor. The installer and **Check for updates** pick the right build for the computer, and time estimates learn how fast it is. See [Without an NVIDIA card](#without-an-nvidia-card).
 - **Picture wall (new in 1.13).** A website with all your pictures in one continuous wall, always on while the app is open, at `http://127.0.0.1:19123/`. Click a picture for its own page, with its prompt, settings and other pictures from the same prompt. It only shows pictures: nothing can be changed through it. Other devices can open it while phone access is on, with the same password.
 - **Improve a prompt.** Turns a short idea into a detailed prompt, locally (Qwen 3.5) or with Gemini.
@@ -273,6 +274,14 @@ MOSS and Z-Image Turbo can't use reference pictures (MOSS only pastes them toget
 
 **For wallpapers**, choose one of your screens (or **Screens: all**) as the Shape, then make the picture. Click **Set as wallpaper ▾** and choose **One per screen** for the sharpest result. To get a new one every day, use **More ▾ > Wallpaper of the day**.
 
+**To animate a picture** (make a short video from it), show it on the right and click **Animate...** (or right-click it in the Gallery and choose **Animate**):
+- The first time, click **Get the video files** (about 30 GB: Wan 2.2 from Hugging Face and FFmpeg from PyPI, each checked by its SHA-256 as it arrives). It downloads in the background; the window can stay open or be closed.
+- Describe the motion: what moves, and what the camera does. There's no need to describe the picture again; **Start from the picture's prompt** fills in the prompt it was made with, if you'd like to edit that instead. Left empty, it gently moves and pushes in.
+- Choose **3 seconds** or **5 seconds**, and **Fast** (about 3 minutes for 5 seconds) or **Best** (about 22 minutes, more movement, follows the prompt more closely). The clip keeps the picture's shape at about 480 x 832 (Wan 2.2's 480p size).
+- Click **Animate now**, or **Add to queue** to run it after the pictures waiting there.
+
+The clip is saved in the output folder as `wanvideo_<date>_<size>_<length>_seed<n>.mp4`, with a still from its middle as a `.jpg` of the same name. The still holds the details (the motion prompt in the Comment, the settings, *"Animated from ..."* as the subject). **Open** under a still plays its video. On the phone, **Animate** is under each picture, videos have a play badge in the gallery, and they play in the viewer (Download saves the video). Videos need an NVIDIA card for now: on other graphics a clip would take hours, and on a Mac it isn't available yet.
+
 **To change only part of a picture**, choose **Edit a picture**, then **Paint area...**. Paint over the part to change (right-click erases), click **Use this area**, describe what should be there, and click **Edit picture**. Everything outside the painted area stays exactly as it was.
 
 **To get text spelled right**, put the exact words in "quotes" and leave **Check the words come out right** ticked under the prompt. The app retries up to 3 times, then redraws just the wrong words. When editing, put any *new* words in quotes; otherwise the app expects the original's words to stay. These things help most:
@@ -496,6 +505,12 @@ The optional models belong to their makers:
 - **[Qwen Image 2.1](https://huggingface.co/Qwen/Qwen-Image-2.1)** by the Qwen team (Qwen Research license: non-commercial use).
   - Files from [Comfy-Org/Qwen-Image-2.1](https://huggingface.co/Comfy-Org/Qwen-Image-2.1).
   - Text encoder: [Qwen3-VL-8B](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF).
+
+**Animate a picture** uses **[Wan 2.2](https://github.com/Wan-Video/Wan2.2)** image-to-video (A14B) by the Wan team, Alibaba (Apache-2.0):
+  - GGUF build by [QuantStack](https://huggingface.co/QuantStack/Wan2.2-I2V-A14B-GGUF); VAE from [Comfy-Org/Wan-2.2](https://huggingface.co/Comfy-Org/Wan-2.2).
+  - Text encoder: [UMT5-XXL](https://huggingface.co/city96/umt5-xxl-encoder-gguf) (GGUF build by city96, Apache-2.0).
+  - The 4-step [Wan2.2-Lightning](https://huggingface.co/lightx2v/Wan2.2-Lightning) LoRAs by lightx2v (Apache-2.0).
+  - [FFmpeg](https://ffmpeg.org) writes the `.mp4`. It's a GPL build by gyan.dev from the [imageio-ffmpeg](https://pypi.org/project/imageio-ffmpeg/) package on PyPI, downloaded with the video files (not bundled).
 
 **[Nano Banana](https://aistudio.google.com/docs/image-generation)** (Gemini image models) is Google's. It runs on Google's servers under the Gemini API terms, with each user's own API key.
 

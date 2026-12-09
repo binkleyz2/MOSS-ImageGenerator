@@ -649,10 +649,12 @@ function renderGallery(reset) {
   const have = grid.children.length;
   g.items.slice(have).forEach((it, k) => {
     const i = have + k;
-    grid.append(el('button', { type: 'button', title: it.prompt, onclick: () => galleryTap(i) },
-      el('img', { src: picUrl('thumb', it.name, it.mtime), loading: 'lazy', alt: it.title || '' })));
+    const b = el('button', { type: 'button', title: it.prompt, onclick: () => galleryTap(i) },
+      el('img', { src: picUrl('thumb', it.name, it.mtime), loading: 'lazy', alt: it.title || '' }));
+    if (it.video) b.append(el('span', { class: 'play', 'aria-label': 'video' }));
+    grid.append(b);
   });
-  $('g-count').textContent = g.total ? `${g.total} picture${g.total === 1 ? '' : 's'}` + (g.q ? ` matching "${g.q}"` : '') : (g.q ? 'Nothing matches.' : g.where ? 'No photos sent yet.' : 'No pictures yet.');
+  $('g-count').textContent = g.total ? `${g.total} item${g.total === 1 ? '' : 's'}` + (g.q ? ` matching "${g.q}"` : '') : (g.q ? 'Nothing matches.' : g.where ? 'No photos sent yet.' : 'No pictures yet.');
   $('g-more').hidden = g.items.length >= g.total;
 }
 
@@ -682,16 +684,20 @@ function openViewer(names, i) {
   $('viewer').hidden = false; document.body.style.overflow = 'hidden';
   showPicture();
 }
-function closeViewer() { $('viewer').hidden = true; document.body.style.overflow = ''; $('v-img').src = ''; }
+function stopVideo() { const v = $('v-video'); v.pause(); v.removeAttribute('src'); v.load(); v.hidden = true; }
+function closeViewer() { $('viewer').hidden = true; document.body.style.overflow = ''; $('v-img').src = ''; stopVideo(); }
 
 async function showPicture() {
   const v = S.viewer, name = v.names[v.i];
   if (!name) { closeViewer(); return; }
   $('v-pos').textContent = v.names.length > 1 ? `${v.i + 1} of ${v.names.length}` : '';
   $('v-prev').disabled = v.i <= 0; $('v-next').disabled = v.i >= v.names.length - 1;
+  stopVideo(); $('v-img').hidden = false;
   $('v-img').src = picUrl('view', name);
   $('v-download').href = picUrl('pic', name) + '?download=1';
   $('v-download').setAttribute('download', name.split('/').pop());
+  $('v-download').textContent = 'Download';
+  $('v-animate').hidden = true;
   v.file = null;
   $('v-share').hidden = !SHARE_FILES; $('v-share').disabled = SHARE_FILES;
   $('v-copy').hidden = true;
@@ -703,21 +709,33 @@ async function showPicture() {
     if (v.names[v.i] !== name) return;
     v.info = info;
     $('v-prompt').textContent = info.prompt || '(no prompt saved in this picture)';
-    const facts = [['Size', `${info.width} x ${info.height}, ${sizeText(info.bytes)}`], ['File', info.file]];
+    const vid = info.video;
+    const facts = vid ? [['Video', `${vid.file}, ${sizeText(vid.bytes)}`], ['Still', `${info.width} x ${info.height}`]]
+      : [['Size', `${info.width} x ${info.height}, ${sizeText(info.bytes)}`], ['File', info.file]];
+    if (vid) {
+      const player = $('v-video');
+      player.poster = picUrl('view', name);
+      player.src = picUrl('video', name);
+      player.hidden = false; $('v-img').hidden = true;
+      $('v-download').href = picUrl('video', name) + '?download=1';
+      $('v-download').setAttribute('download', vid.file);
+      $('v-download').textContent = 'Download video';
+    }
     if (info.reuse.seed != null) facts.push(['Seed', String(info.reuse.seed)]);
     if (info.date) facts.push(['Made', info.date.replace(/^(\d+):(\d+):(\d+)/, '$1-$2-$3')]);
     if (info.settings) facts.push(['Settings', info.settings]);
     if (info.tags && info.tags.length) facts.push(['Tags', info.tags.join(', ')]);
     for (const [k, val] of facts) $('v-facts').append(el('dt', {}, k), el('dd', {}, val));
     const o = S.opts || {};
-    $('v-upscale').hidden = !o.upscaler; $('v-fix').hidden = !o.fixer;
+    $('v-upscale').hidden = !o.upscaler || !!vid; $('v-fix').hidden = !o.fixer || !!vid;
     $('v-describe').hidden = !(o.describers && o.describers.length);
-    $('v-variations').hidden = !info.prompt;
-    $('v-reuse').hidden = !info.prompt;
+    $('v-variations').hidden = !info.prompt || !!vid;
+    $('v-reuse').hidden = !info.prompt || !!vid;
+    $('v-animate').hidden = !(o.video && o.video.supported);
     $('v-copy').hidden = !info.prompt;
     // a share has to start straight from the tap, so fetch the picture now, while it's being looked at
     if (SHARE_FILES) {
-      if (info.bytes <= SHARE_PREFETCH_MAX) loadShareFile(name).catch(() => { if (v.names[v.i] === name) $('v-share').hidden = true; });
+      if ((info.video ? info.video.bytes : info.bytes) <= SHARE_PREFETCH_MAX) loadShareFile(name).catch(() => { if (v.names[v.i] === name) $('v-share').hidden = true; });
       else $('v-share').disabled = false;
     }
   } catch (e) { toast(e.message, true); }
@@ -737,11 +755,12 @@ async function copyText(text) {
 }
 
 async function loadShareFile(name) {
-  const r = await fetch(picUrl('pic', name), { credentials: 'same-origin' });
+  const vid = S.viewer.info && S.viewer.info.name === name && S.viewer.info.video;
+  const r = await fetch(vid ? picUrl('video', name) : picUrl('pic', name), { credentials: 'same-origin' });
   if (!r.ok) throw new Error('HTTP ' + r.status);
   const blob = await r.blob();
   if (S.viewer.names[S.viewer.i] !== name) return null;
-  S.viewer.file = new File([blob], name.split('/').pop(), { type: blob.type || 'image/png' });
+  S.viewer.file = new File([blob], vid ? vid.file : name.split('/').pop(), { type: blob.type || (vid ? vid.type : 'image/png') });
   $('v-share').disabled = false;
   return S.viewer.file;
 }
@@ -796,6 +815,7 @@ function setupViewer() {
   $('v-fix').onclick = () => fixSheet(S.viewer.info);
   $('v-describe').onclick = () => describeSheet(S.viewer.info.name);
   $('v-wallpaper').onclick = () => wallpaperSheet(S.viewer.info);
+  $('v-animate').onclick = () => animateSheet(S.viewer.info);
   $('v-delete').onclick = async () => {
     const info = S.viewer.info; if (!info) return;
     if (!confirm(`Delete ${info.file}? It goes to the ${S.opts && S.opts.pc.os === 'macOS' ? 'Trash' : 'Recycle Bin'} on the computer, so it can be put back there.`)) return;
@@ -964,6 +984,36 @@ function fixSheet(info) {
   openSheet('Fix words',
     el('p', { class: 'hint' }, `What should the words say? One line for each piece of text, exactly as it should read. Only the wrong words are redrawn (with ${S.opts.fixer_name}); the result is saved as a new copy. About a minute for each wrong piece of text.`),
     el('label', { class: 'field' }, el('span', {}, 'Words'), words), el('div', { class: 'field' }, go), out);
+}
+
+function animateSheet(info) {
+  if (!info) return;
+  const vo = S.opts.video;
+  if (!vo.ready) { openSheet('Animate', el('p', {}, vo.why)); return; }
+  const motion = el('textarea', { rows: 4, placeholder: vo.motion });
+  const length = seg(vo.lengths, vo.length);
+  const quality = seg(vo.qualities.map((q) => q.name), vo.qualities.find((q) => q.key === vo.quality).name);
+  const hint = el('p', { class: 'hint' });
+  const showHint = () => {
+    const q = vo.qualities.find((x) => x.name === quality.value);
+    hint.textContent = `${q.note} Usually ${vo.estimates[q.key][length.value]} on the computer.`;
+  };
+  length.addEventListener('click', showHint); quality.addEventListener('click', showHint); showHint();
+  const go = el('button', { class: 'primary wide', type: 'button', onclick: async () => {
+    go.disabled = true;
+    try {
+      const q = vo.qualities.find((x) => x.name === quality.value);
+      const r = await withConfirm('/api/animate', { name: info.name, motion: motion.value, length: length.value, quality: q.key });
+      if (r) { toast(r.message, false, 6000); closeSheet(); poll(true); }
+    } catch (e) { toast(e.message, true); }
+    finally { go.disabled = false; }
+  } }, 'Animate');
+  openSheet('Animate this picture',
+    el('p', { class: 'hint' }, 'Makes a short video that starts from this picture (Wan 2.2, on the computer). Describe what moves and what the camera does; the picture itself is kept.'),
+    el('label', { class: 'field' }, el('span', {}, 'Motion'), motion),
+    el('div', { class: 'field' }, el('span', {}, 'Length'), length),
+    el('div', { class: 'field' }, el('span', {}, 'Quality'), quality),
+    hint, el('div', { class: 'field' }, go));
 }
 
 function wallpaperSheet(info) {

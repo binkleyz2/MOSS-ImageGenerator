@@ -42,6 +42,16 @@ $catalog = [ordered]@{
             # GitHub has no checksum header, so the exact size is given here. (Leading comma: a one-file list.)
             @('upscalers\RealESRGAN_x4plus.pth', 'https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth', 67040989))
     }
+    'video' = @{
+        Name = 'Animate a picture: Wan 2.2 video (NVIDIA only; the app gets FFmpeg itself)'; Size = '30.3 GB'; License = 'Apache-2.0'
+        Files = @(
+            @('video\wan\Wan2.2-I2V-A14B-HighNoise-Q5_K_M.gguf', "$HF/QuantStack/Wan2.2-I2V-A14B-GGUF/resolve/main/HighNoise/Wan2.2-I2V-A14B-HighNoise-Q5_K_M.gguf"),
+            @('video\wan\Wan2.2-I2V-A14B-LowNoise-Q5_K_M.gguf', "$HF/QuantStack/Wan2.2-I2V-A14B-GGUF/resolve/main/LowNoise/Wan2.2-I2V-A14B-LowNoise-Q5_K_M.gguf"),
+            @('video\wan\wan_2.1_vae.safetensors', "$HF/Comfy-Org/Wan-2.2/resolve/main/split_files/vae/wan_2.1_vae.safetensors"),
+            @('video\wan\umt5-xxl-encoder-Q8_0.gguf', "$HF/city96/umt5-xxl-encoder-gguf/resolve/main/umt5-xxl-encoder-Q8_0.gguf"),
+            @('video\wan\loras\wan22-i2v-lightning-high.safetensors', "$HF/lightx2v/Wan2.2-Lightning/resolve/main/Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1/high_noise_model.safetensors"),
+            @('video\wan\loras\wan22-i2v-lightning-low.safetensors', "$HF/lightx2v/Wan2.2-Lightning/resolve/main/Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1/low_noise_model.safetensors"))
+    }
     'qwen' = @{
         Name = 'Qwen Image 2.1 (text in pictures, also edits)'; Size = '14.1 GB'; License = 'Qwen Research (non-commercial)'
         Files = @(
@@ -105,4 +115,4 @@ foreach ($p in $Packs) {
     Write-Host "  $($c.Name) is ready." -ForegroundColor Green
 }
 Write-Host ''
-Write-Host 'Done. Pick the model in MOSS Image Studio (Model, at the top left).' -ForegroundColor Green
+Write-Host 'Done. Pick the model in MOSS Image Studio (Model, at the top left; for videos, Animate... under a picture).' -ForegroundColor Green

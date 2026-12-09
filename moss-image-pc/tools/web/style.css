@@ -214,6 +214,13 @@ details.more[open] { padding-bottom: 12px }
 .v-scroll { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch }
 .v-img-wrap { background: #000; display: flex; align-items: center; justify-content: center; min-height: 40vh; touch-action: pan-y pinch-zoom }
 .v-img-wrap img { max-width: 100%; max-height: 72vh; display: block }
+.v-img-wrap video { max-width: 100%; max-height: 72vh; display: block; background: #000 }
+.grid button { position: relative }
+.grid .play {
+  position: absolute; right: 6px; bottom: 6px; width: 26px; height: 26px; border-radius: 13px; background: rgba(0, 0, 0, .6);
+  display: flex; align-items: center; justify-content: center; pointer-events: none
+}
+.grid .play::after { content: ""; margin-left: 3px; border-style: solid; border-width: 6px 0 6px 10px; border-color: transparent transparent transparent #fff }
 .v-body { padding: 12px 16px calc(var(--bottom) + 24px); max-width: 760px; margin: 0 auto }
 .v-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px }
 .v-actions .btn { min-height: 40px; font-size: .84rem; padding: 6px 8px; text-align: center }

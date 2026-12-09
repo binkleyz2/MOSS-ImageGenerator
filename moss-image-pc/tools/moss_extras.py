@@ -539,7 +539,8 @@ def queue_menu(app, widget):
 
 
 def auto_label(spec):
-    return f"{G().PROFILES[spec['model']]['name']}: {spec['prompt'][:40]}"
+    name = (G().PROFILES.get(spec["model"]) or {}).get("name") or G().V.model_name(spec["model"]) or spec["model"]
+    return f"{name}: {spec['prompt'][:40]}"
 
 
 def add_current(app):
@@ -1167,13 +1168,18 @@ def open_gallery(app, phone=False):
 
     def menu_for(it, widget, e):
         menu = tk.Menu(app.root, tearoff=0)
+        video = G().V.video_for(it["path"])
+        if video:
+            menu.add_command(label="Play the video", command=lambda: P.open_path(video))
         menu.add_command(label="Show in the main window", command=lambda: app.show_picture(it["path"]))
-        menu.add_command(label="Reuse its prompt, size and seed", command=lambda: (app.apply_reuse(it["path"]),
-                                                                                   app.show_picture(it["path"])))
+        if not video:
+            menu.add_command(label="Reuse its prompt, size and seed", command=lambda: (
+                app.apply_reuse(it["path"]), app.show_picture(it["path"])))
+        menu.add_command(label="Animate (make a short video)...", command=lambda: G().V.open_dialog(app, it["path"]))
         menu.add_command(label="Edit this picture", command=lambda: edit_this(app, it["path"]))
         menu.add_command(label="Use as a reference picture", command=lambda: app.add_refs([it["path"]]))
         menu.add_command(label="Write a prompt from it", command=lambda: app.open_describe(it["path"]))
-        menu.add_command(label="Open", command=lambda: P.open_path(it["path"]))
+        menu.add_command(label="Open the still" if video else "Open", command=lambda: P.open_path(it["path"]))
         menu.add_command(label="Show in folder", command=lambda: P.show_in_folder(it["path"]))
         menu.tk_popup(e.x_root, e.y_root)
 
