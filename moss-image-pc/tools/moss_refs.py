@@ -54,16 +54,41 @@ def pixels(paths, profile, extra=0):
     return sum(w * h for w, h in plan(sizes, profile, len(sizes) + extra))
 
 
+def see_through(im):
+    """Whether an open picture really has see-through parts."""
+    if im.mode not in ("RGBA", "LA", "PA") and "transparency" not in im.info:
+        return False
+    return im.convert("RGBA").getchannel("A").getextrema()[0] < 255
+
+
+def flatten(im, checks=False):
+    """The picture in RGB. See-through parts become white (not black), or a light checkerboard for showing."""
+    if im.mode not in ("RGBA", "LA", "PA", "P"):
+        return im.convert("RGB")
+    im = im.convert("RGBA")
+    flat = Image.new("RGB", im.size, (255, 255, 255))
+    if checks and im.getchannel("A").getextrema()[0] < 255:
+        n = max(4, min(im.size) // 40)
+        small = Image.new("L", (im.width // n + 1, im.height // n + 1))
+        small.putdata([255 if (x + y) % 2 else 205 for y in range(small.height) for x in range(small.width)])
+        flat = small.resize((small.width * n, small.height * n), Image.Resampling.NEAREST).crop(
+            (0, 0, *im.size)).convert("RGB")
+    flat.paste(im, mask=im.getchannel("A"))
+    return flat
+
+
+def shown(im, box):
+    """A small RGB copy of an open picture for showing on screen, with a checkerboard where it's see-through."""
+    if im.mode not in ("RGB", "RGBA", "L"):              # palette and 16-bit pictures don't shrink well as they are
+        im = im.convert("RGBA" if see_through(im) else "RGB")
+    im.thumbnail(box, Image.Resampling.LANCZOS)
+    return flatten(im, checks=True)
+
+
 def load(path):
     """The picture, upright and in RGB."""
     with Image.open(path) as im:
-        im = ImageOps.exif_transpose(im)
-        if im.mode in ("RGBA", "LA", "P"):
-            im = im.convert("RGBA")
-            flat = Image.new("RGB", im.size, (255, 255, 255))      # see-through parts become white, not black
-            flat.paste(im, mask=im.getchannel("A"))
-            return flat
-        return im.convert("RGB")
+        return flatten(ImageOps.exif_transpose(im))
 
 
 def thumbnail(path, box):

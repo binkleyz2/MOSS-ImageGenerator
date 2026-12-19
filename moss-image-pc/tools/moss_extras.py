@@ -19,6 +19,7 @@ from PIL import Image, ImageDraw, ImageTk
 
 import moss_cloud as C
 import moss_describe as D
+import moss_google as N
 import moss_meta as M
 import moss_platform as P
 import moss_refs as R
@@ -193,7 +194,35 @@ def upscale_menu(app, widget):
         for factor in (2, 4):
             menu.add_command(label=f"Make a {factor}x bigger copy (AI upscaling)",
                              command=lambda f=factor: upscale_current(app, f))
+    menu.add_separator()
+    for factor in (2, 4):
+        label = f"Make a {factor}x bigger copy with Google (Nano Banana 3"
+        try:
+            price = N.upscale_price(app.current, factor)
+            menu.add_command(label=f"{label}, about ${price:.2f})",
+                             command=lambda f=factor, p=price: upscale_google(app, f, p))
+        except (ValueError, OSError):
+            menu.add_command(label=f"{label}: picture too big)", state="disabled")
     menu.tk_popup(widget.winfo_rootx(), widget.winfo_rooty() + widget.winfo_height())
+
+
+def upscale_google(app, factor, price):
+    """A bigger copy made by Google, billed to the user's key. The menu shows the price; the first time, ask too."""
+    if not C.find_key(app.settings):
+        app.edit_api_key()
+        if not C.find_key(app.settings):
+            return
+    if not app.settings.get("cloud_upscale_ok"):
+        if not messagebox.askokcancel(
+                "Upscale with Google", f"This sends the picture to Google, and is billed to your Gemini API key (about "
+                f"${price:.2f} for this one; the menu shows the price each time). Google redraws fine detail, so small "
+                "things can change.\n\nPictures from Google carry its invisible SynthID watermark. Continue? (You won't "
+                "be asked again.)"):
+            return
+        app.settings["cloud_upscale_ok"] = True
+        app.save_settings()
+    run_upscale(app, f"{factor}x with Google", lambda src, say: N.upscale_picture(
+        C.find_key(app.settings), src, factor, say))
 
 
 def upscale_current(app, factor):
@@ -204,9 +233,15 @@ def upscale_current(app, factor):
         messagebox.showinfo("Upscale", f"A {factor}x copy would be {big / 1e6:.0f} megapixels, too big to handle. "
                                        "Try 2x, or a smaller picture.")
         return
+    run_upscale(app, f"{factor}x", lambda src, say: G().upscale_picture(src, factor, say))
+
+
+def run_upscale(app, what, work):
+    """Run work(picture, say) in the background and show the copy it makes."""
+    src = Path(app.current)
     if not gpu_free(app, "AI upscaling"):
         return
-    app.status.configure(text=f"AI upscaling {factor}x...")
+    app.status.configure(text=f"AI upscaling {what}...")
     app.progress.configure(mode="indeterminate")
     app.progress.start(12)
     app.updating = True
@@ -214,7 +249,7 @@ def upscale_current(app, factor):
     def done(out):
         app.updating = False
         app.progress.stop()
-        app.status.configure(text=f"Saved a {factor}x copy: {out.name}")
+        app.status.configure(text=f"Saved a bigger copy: {out.name}")
         app.show_picture(out)
 
     def fail(msg):
@@ -222,7 +257,7 @@ def upscale_current(app, factor):
         app.progress.stop()
         app.status.configure(text="Upscaling failed.")
         messagebox.showerror("Upscale", msg)
-    run_in_thread(app, lambda: G().upscale_picture(src, factor, lambda m: app.events.put(("status", m))), done, fail)
+    run_in_thread(app, lambda: work(src, lambda m: app.events.put(("status", m))), done, fail)
 
 
 # ---------------- fix the words in a finished picture ----------------
@@ -653,8 +688,7 @@ def show_group(app, gid):
         cell.grid(row=i // cols, column=i % cols, sticky="n")
         if file and Path(file).exists():
             with Image.open(file) as im:
-                im = im.convert("RGB")
-                im.thumbnail((420, 300), Image.Resampling.LANCZOS)
+                im = R.shown(im, (420, 300))
                 photo = ImageTk.PhotoImage(im)
             keep.append(photo)
             lbl = ttk.Label(cell, image=photo, cursor="hand2")
@@ -736,7 +770,7 @@ def open_mask_painter(app):
         return
     src = Path(app.edit_src)
     with Image.open(src) as im:
-        picture = im.convert("RGB")
+        picture = R.flatten(im)
     W, H = picture.size
     scale = min(900 / W, 620 / H, 1.0)
     cw, ch = max(1, int(W * scale)), max(1, int(H * scale))
@@ -1115,8 +1149,7 @@ def thumbnail(path, size=180):
     if not t.exists() or t.stat().st_mtime < path.stat().st_mtime:
         with Image.open(path) as im:
             im.draft("RGB", (size * 2, size * 2))
-            im = im.convert("RGB")
-            im.thumbnail((size, size), Image.Resampling.LANCZOS)
+            im = R.shown(im, (size, size))
             im.save(t, "JPEG", quality=85)
     return t
 

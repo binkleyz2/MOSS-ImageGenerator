@@ -4,7 +4,7 @@
 
 **Make AI pictures on your own Windows PC: no cloud service, no account, no per-image cost.**
 
-MOSS Image Studio is a desktop app for the open [MOSS-Image](https://github.com/OpenMOSS/MOSS-Image) text-to-image model from OpenMOSS. It can also use **FLUX.2 Klein**, **FLUX.3 Image Klein**, **Z-Image Turbo** and **Qwen Image 2.1**, and it can **edit existing pictures** by instruction. Everything runs locally through [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp): fastest on an NVIDIA graphics card, and, new in 2.00b, also on AMD or Intel graphics (including the integrated graphics in most laptops) or on the processor alone, just more slowly. The optional **Nano Banana** cloud model runs on Google's servers with your own API key. New in 2.1.0, it can also **animate a picture** into a short video clip with Wan 2.2 (on an NVIDIA card). Type what you want to see, pick a size, and the picture is made on your machine.
+MOSS Image Studio is a desktop app for the open [MOSS-Image](https://github.com/OpenMOSS/MOSS-Image) text-to-image model from OpenMOSS. It can also use **FLUX.2 Klein**, **FLUX.3 Image Klein**, **Z-Image Turbo** and **Qwen Image 2.1**, and it can **edit existing pictures** by instruction. Everything runs locally through [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp): fastest on an NVIDIA graphics card, and, new in 2.00b, also on AMD or Intel graphics (including the integrated graphics in most laptops) or on the processor alone, just more slowly. The optional **Nano Banana** cloud model runs on Google's servers with your own API key. It can also **animate a picture** into a short video clip, with Wan 2.2 on an NVIDIA card or, new in 2.2.0, on Google's servers from any computer. Also new in 2.2.0: **Nano Banana 3**. Type what you want to see, pick a size, and the picture is made on your machine.
 
 ![MOSS Image Studio in dark mode](docs/images/studio-dark.png)
 
@@ -19,6 +19,7 @@ MOSS Image Studio is a desktop app for the open [MOSS-Image](https://github.com/
   | **FLUX.3 Image Klein** (optional, 10.4 GB) | More detail, better edits, good text; best with full descriptions | about 14 s (5 MP in about 75 s) | Yes | FLUX Kommunity (non-commercial; small businesses under $5M revenue OK) |
   | **Z-Image Turbo** (optional, 6.9 GB with FLUX, 11 GB without) | Realistic photos, good English text, very fast | about 14 s (5 MP in about a minute) | Painted areas only\*\* | Apache-2.0 |
   | **Qwen Image 2.1** (optional, 14 GB) | Text in pictures, complex layouts | about 40 s | Yes\* | Qwen Research (non-commercial) |
+  | **Nano Banana 3** (optional, Google cloud) | Google's newest: following detailed instructions, editing, painted areas, see-through backgrounds | about 11 s in our test | Yes | Google Gemini API terms; about $0.03-0.11 per picture |
   | **Nano Banana 2.1** (optional, Google cloud) | Following detailed instructions, editing | usually 10-40 s | Yes | Google Gemini API terms; about $0.03-0.11 per picture |
 
   \*\*Z-Image Turbo can change a painted area (**Paint area...**) but can't follow edit instructions; its editing version isn't released yet.
@@ -29,14 +30,15 @@ MOSS Image Studio is a desktop app for the open [MOSS-Image](https://github.com/
 - **Reference pictures.** Add photos of people, things, places or a style, then describe the picture to make from them, e.g. *"the woman from picture 1 riding the bicycle from picture 2 down the street from picture 3"*. Works with FLUX.2 Klein, FLUX.3 Klein, Qwen Image and Nano Banana, in new pictures and edits.
 - **Set as wallpaper.** Put a picture on your desktop: one slice per monitor, spanned across all of them, the same picture everywhere, or one screen only. **Put my previous wallpaper back** undoes it.
 - **Wallpaper of the day.** Optionally makes a fresh wallpaper every morning from your prompts, varied by the prompt enhancer, and sets it. It's off until you turn it on.
-- **AI upscaling.** Real-ESRGAN makes screen panoramas sharp instead of soft when they're enlarged to full resolution. **Upscale** also makes a 2x or 4x copy of any picture.
+- **AI upscaling.** Real-ESRGAN makes screen panoramas sharp instead of soft when they're enlarged to full resolution. **Upscale** also makes a 2x or 4x copy of any picture, on this PC for free or with Google (Nano Banana 3, about $0.05-0.34).
 - **Gallery.** Browse everything you've made, search by prompt, filter by model. Right-click a picture to reuse its settings, edit it, describe it or open it. New pictures appear by themselves within a few seconds, even ones made by wallpaper of the day or phone access. It also lists the photos sent from phones.
-- **Animate a picture (new in 2.1.0).** Turn any picture into a short video clip (3 or 5 seconds, 16 frames a second) with [Wan 2.2](https://github.com/Wan-Video/Wan2.2) image-to-video, running on this PC. Describe the motion (*"rain falls, neon signs flicker, the camera slowly pushes in"*) and the clip starts from your picture. **Fast** takes about 3 minutes for 5 seconds on an RTX 4070 Ti SUPER with the 4-step [Lightning](https://huggingface.co/lightx2v/Wan2.2-Lightning) add-on; **Best** (30 steps) takes about 22 minutes and moves more. Clips are saved as `.mp4` with a still next to them, so they show in the gallery, on phones and on the picture wall. Needs an NVIDIA card with 16 GB, 32 GB of RAM or more, and a one-time 30 GB download. Apache-2.0.
+- **Animate a picture.** Turn any picture into a short video clip (3 or 5 seconds, 16 frames a second) with [Wan 2.2](https://github.com/Wan-Video/Wan2.2) image-to-video, running on this PC. Describe the motion (*"rain falls, neon signs flicker, the camera slowly pushes in"*) and the clip starts from your picture. **Fast** takes about 3 minutes for 5 seconds on an RTX 4070 Ti SUPER with the 4-step [Lightning](https://huggingface.co/lightx2v/Wan2.2-Lightning) add-on; **Best** (30 steps) takes about 22 minutes and moves more. Clips are saved as `.mp4` with a still next to them, so they show in the gallery, on phones and on the picture wall. Needs an NVIDIA card with 16 GB, 32 GB of RAM or more, and a one-time 30 GB download. Apache-2.0. **Cloud** has Google's [Gemini Omni 1.2 Flash](https://aistudio.google.com/docs/omni) make the clip instead, in 720p with sound, on any computer, for about $0.07 a second on your own Gemini API key.
 - **Runs without an NVIDIA card (new in 2.00b).** On AMD or Intel graphics, integrated ones too, the app uses the Vulkan build of its engines; with no usable graphics chip it uses the processor. The installer and **Check for updates** pick the right build for the computer, and time estimates learn how fast it is. See [Without an NVIDIA card](#without-an-nvidia-card).
 - **Picture wall (new in 1.13).** A website with all your pictures in one continuous wall, always on while the app is open, at `http://127.0.0.1:19123/`. Click a picture for its own page, with its prompt, settings and other pictures from the same prompt. It only shows pictures: nothing can be changed through it. Other devices can open it while phone access is on, with the same password.
 - **Improve a prompt.** Turns a short idea into a detailed prompt, locally (Qwen 3.5) or with Gemini.
 - **Queue, variations and compare.** Queue several pictures to run one after another, make 4 variations with different seeds, or **compare models** with the same prompt side by side.
-- **Paint to edit.** In Edit mode, paint over just the area to change and describe what goes there. Everything you didn't paint is kept pixel for pixel, so text and details there can't change.
+- **Paint to edit.** In Edit mode, paint over just the area to change and describe what goes there. Everything you didn't paint is kept pixel for pixel, so text and details there can't change. Works with every model except Nano Banana 2.1.
+- **See-through backgrounds (new in 2.2.0).** With Nano Banana 3, tick **See-through background** to get a PNG with nothing behind the subject, for logos, stickers and slides.
 - **Text check.** When your prompt has words in "quotes", the app reads them back from the finished picture with the local Qwen3-VL vision model. If they're misspelled, it tries again with a new seed (up to 3 tries) and keeps the best one. It adds about 5 seconds per picture.
 - **Keeps the words when you edit.** When you change a picture with an instruction and nothing is in quotes, the app reads the words in the original first and checks that the new picture still says the same thing.
 - **Fixes just the wrong words.** If the words are still wrong after the tries, the app finds them in the picture, redraws only that strip with Qwen Image (in the same lettering), and keeps the rest pixel for pixel. **Fix words...** does the same for any picture you open.
@@ -181,9 +183,9 @@ If the engines came from another computer (for example a copied folder), the app
 
 5. **Optional: Nano Banana (Google cloud).** This model runs on Google's servers, not your PC.
    1. Get a Gemini API key at [aistudio.google.com/apikey](https://aistudio.google.com/apikey). Image generation needs billing turned on.
-   2. In the app, choose **Nano Banana 2.1** and click **API key...**. The key is stored encrypted, readable only by your Windows account. Setting the `GEMINI_API_KEY` environment variable works too.
+   2. In the app, choose **Nano Banana 3** (or **2.1**) and click **API key...**. The key is stored encrypted, readable only by your Windows account. Setting the `GEMINI_API_KEY` environment variable works too.
 
-   Each picture is billed to your key: about $0.03 at 1K, $0.05 at 2K, $0.11 at 4K. Your prompt, and the picture when editing, is sent to Google, and Google adds its invisible SynthID watermark. Nano Banana has no seeds, so every picture is new.
+   Each picture is billed to your key: about $0.03 at 1K, $0.05 at 2K, $0.11 at 4K (Google also bills the model's thinking, usually about a cent more). Your prompt, and the picture when editing, is sent to Google, and Google adds its invisible SynthID watermark. Nano Banana has no seeds, so every picture is new.
 
 If the app opens with a message that the engine or models weren't found, it's in the wrong folder or the installer hasn't finished. The message lists exactly what's missing.
 
@@ -259,6 +261,7 @@ Each model takes a different number of pictures at once:
 | FLUX.2 Klein 4B | 5 | about 15 s |
 | FLUX.3 Image Klein | 5 | about 1 min |
 | Qwen Image 2.1 | 3 | about 5 min (one picture: about 1 min) |
+| Nano Banana 3 | 6 | not timed with 3 |
 | Nano Banana 2.1 | 6 | usually 10-40 s |
 
 MOSS and Z-Image Turbo can't use reference pictures (MOSS only pastes them together). **FLUX.2 Klein** is the quick one to try ideas with. Reference pictures also work in **Edit a picture**: the picture being edited is picture 1, so the references start at picture 2 (*"put the hat from picture 2 on the man"*). They can't be combined with a painted area.
@@ -278,18 +281,19 @@ MOSS and Z-Image Turbo can't use reference pictures (MOSS only pastes them toget
 - The first time, click **Get the video files** (about 30 GB: Wan 2.2 from Hugging Face and FFmpeg from PyPI, each checked by its SHA-256 as it arrives). It downloads in the background; the window can stay open or be closed.
 - Describe the motion: what moves, and what the camera does. There's no need to describe the picture again; **Start from the picture's prompt** fills in the prompt it was made with, if you'd like to edit that instead. Left empty, it gently moves and pushes in.
 - Choose **3 seconds** or **5 seconds**, and **Fast** (about 3 minutes for 5 seconds) or **Best** (about 22 minutes, more movement, follows the prompt more closely). The clip keeps the picture's shape at about 480 x 832 (Wan 2.2's 480p size).
+- Or choose **Cloud** to have Google make it: about $0.21 for 3 seconds or $0.35 for 5, billed to your Gemini API key. A 3-second clip took about 30 seconds in our test. It needs no download and no NVIDIA card. The clip has sound, and is always 16:9 or 9:16, so other shapes are trimmed. Your picture and motion text go to Google (the app deletes Google's copies once the clip is downloaded), and Google may refuse pictures of recognizable people. Cancelling doesn't stop Google's charge. You can ask for sounds in the motion text (*"soft rain, no music"*).
 - Click **Animate now**, or **Add to queue** to run it after the pictures waiting there.
 
-The clip is saved in the output folder as `wanvideo_<date>_<size>_<length>_seed<n>.mp4`, with a still from its middle as a `.jpg` of the same name. The still holds the details (the motion prompt in the Comment, the settings, *"Animated from ..."* as the subject). **Open** under a still plays its video. On the phone, **Animate** is under each picture, videos have a play badge in the gallery, and they play in the viewer (Download saves the video). Videos need an NVIDIA card for now: on other graphics a clip would take hours, and on a Mac it isn't available yet.
+The clip is saved in the output folder as `wanvideo_<date>_<size>_<length>_seed<n>.mp4` (`omnivideo_...` for Cloud), with a still from its middle as a `.jpg` of the same name. The still holds the details (the motion prompt in the Comment, the settings, *"Animated from ..."* as the subject). **Open** under a still plays its video. On the phone, **Animate** is under each picture, videos have a play badge in the gallery, and they play in the viewer (Download saves the video). **Fast** and **Best** need an NVIDIA card for now: on other graphics a clip would take hours, and on a Mac they aren't available yet. **Cloud** works on all of them.
 
-**To change only part of a picture**, choose **Edit a picture**, then **Paint area...**. Paint over the part to change (right-click erases), click **Use this area**, describe what should be there, and click **Edit picture**. Everything outside the painted area stays exactly as it was.
+**To change only part of a picture**, choose **Edit a picture**, then **Paint area...**. Paint over the part to change (right-click erases), click **Use this area**, describe what should be there, and click **Edit picture**. Everything outside the painted area stays exactly as it was. With **Nano Banana 3**, the whole picture and the painted area are sent to Google, and the change is put back into your original. Google works at up to about 2K here, so in a bigger picture the painted part can look a little softer.
 
 **To get text spelled right**, put the exact words in "quotes" and leave **Check the words come out right** ticked under the prompt. The app retries up to 3 times, then redraws just the wrong words. When editing, put any *new* words in quotes; otherwise the app expects the original's words to stay. These things help most:
 - **Qwen Image**, **FLUX.3 Image Klein** or **Nano Banana**: they're much better at text than FLUX.2 Klein or MOSS (Z-Image Turbo is in between, and very fast);
 - short quoted text;
 - the **Standard** size, then **Scale up** for screens.
 
-To make an existing picture sharper without redrawing it, use **Upscale ▾** instead; it can't change the words.
+To make an existing picture sharper without redrawing it, use **Upscale ▾** instead. On this PC it can't change the words. **With Google (Nano Banana 3)** it redraws fine detail, so check small text afterwards; the menu shows the price.
 
 **To fix the words in any picture**, open it and click **Fix words...**. Type what each piece of text should say, one per line, and click **Fix the words**. Only the misspelled text is redrawn, and the result is saved as a new copy ending in `_fixed`.
 
@@ -459,7 +463,8 @@ It makes one small picture through the app and writes `selftest-result.json`.
 | `moss-image-pc/tools/moss_phone.py` | Everything the phone app can see and do, run against the open window |
 | `moss-image-pc/tools/moss_wall.py` | The picture wall website's server (it can only show pictures) |
 | `moss-image-pc/tools/web/` | The phone app and the picture wall (HTML, CSS, JavaScript and home-screen icons) |
-| `moss-image-pc/tools/moss_cloud.py` | Nano Banana: Google Gemini API requests and the encrypted API key |
+| `moss-image-pc/tools/moss_cloud.py` | Nano Banana and Cloud videos: Google Gemini API requests and the encrypted API key |
+| `moss-image-pc/tools/moss_google.py` | Nano Banana 3's painted edits and bigger copies: prepares the pictures and puts the results back |
 | `moss-image-pc/tools/moss_meta.py` | Reads and writes picture details (EXIF / XMP / PNG text) |
 | `moss-image-pc/tools/prompt_info.py` | Token counter and prompt `.txt` writer used by the launcher |
 | `moss-image-pc/MOSS Image.bat` | Command-window launcher |
@@ -512,7 +517,7 @@ The optional models belong to their makers:
   - The 4-step [Wan2.2-Lightning](https://huggingface.co/lightx2v/Wan2.2-Lightning) LoRAs by lightx2v (Apache-2.0).
   - [FFmpeg](https://ffmpeg.org) writes the `.mp4`. It's a GPL build by gyan.dev from the [imageio-ffmpeg](https://pypi.org/project/imageio-ffmpeg/) package on PyPI, downloaded with the video files (not bundled).
 
-**[Nano Banana](https://aistudio.google.com/docs/image-generation)** (Gemini image models) is Google's. It runs on Google's servers under the Gemini API terms, with each user's own API key.
+**[Nano Banana](https://aistudio.google.com/docs/image-generation)** (Gemini image models) and **[Gemini Omni Flash](https://aistudio.google.com/docs/omni)** (Cloud videos) are Google's. They run on Google's servers under the Gemini API terms, with each user's own API key.
 
 This project also relies on:
 

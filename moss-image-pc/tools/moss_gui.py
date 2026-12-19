@@ -37,9 +37,10 @@ import moss_platform as P
 import moss_refs as R
 import moss_updates as U
 import moss_extras as X
+import moss_google as N
 import moss_video as V
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"
 FROZEN = getattr(sys, "frozen", False)          # True when running as the packaged .exe
 RESOURCES = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))   # bundled icon
 
@@ -126,8 +127,17 @@ PROFILES = {
         edit=dict(files={"--llm_vision": "qwen-image-2.1/mmproj-Qwen3VL-8B-Instruct-F16.gguf"},
                   need=[], prompt_suffix="", steps=40, cfg=6.0, extra_secs=10),
         refs=dict(max=3, each=1_050_000, total=3_150_000, power=1.6)),   # 3 pictures: about 5 min
+    "nano-banana-3": dict(
+        name=N.NAME, prefix="nanobanana3", cloud=True, cloud_model=C.NB3, cloud_paint=True, see_through=True,
+        license="Google Gemini API terms",
+        files={}, steps=0, cfg=0, sampler=None, align=16, step_secs=0, exact_tokens=False,
+        note="Google's newest; also changes painted areas and makes see-through backgrounds. Runs on Google's "
+             "servers with your Gemini API key, about $0.03-0.11 per picture. "
+             "Your prompt (and picture, when editing) goes to Google; pictures carry its SynthID watermark.",
+        edit=dict(files={}, need=[], prompt_suffix="", steps=0, cfg=0),
+        refs=dict(max=6, each=1_600_000, total=9_600_000)),
     "nano-banana": dict(
-        name="Nano Banana 2.1 (Google cloud)", prefix="nanobanana", cloud=True,
+        name="Nano Banana 2.1 (Google cloud)", prefix="nanobanana", cloud=True, cloud_model=C.NB21,
         license="Google Gemini API terms",
         files={}, steps=0, cfg=0, sampler=None, align=16, step_secs=0, exact_tokens=False,
         note="Runs on Google's servers with your Gemini API key, about $0.03-0.11 per picture. "
@@ -442,10 +452,23 @@ def upscale_picture(src, factor, say):
     out = src.with_name(f"{src.stem}_x{factor}{src.suffix}")
     tmp = src.with_name(f"{src.stem}.x4.tmp.png")
     say(f"AI upscaling {src.name} (this can take a minute for big pictures)...")
-    ai_upscale(src, tmp, say)
     with Image.open(src) as im:
         target = (im.width * factor, im.height * factor)
-    if factor != 4:
+        clear = im.convert("RGBA").getchannel("A") if R.see_through(im) else None
+        solid = src.with_name(f"{src.stem}.solid.tmp.png") if clear else src
+        if clear:
+            R.flatten(im).save(solid, "PNG", compress_level=1)
+    try:
+        ai_upscale(solid, tmp, say)
+    finally:
+        if clear:
+            solid.unlink(missing_ok=True)
+    if clear:                                # the engine can't do these: put the see-through parts back
+        with Image.open(tmp) as im:
+            big = im.convert("RGB").resize(target, Image.Resampling.LANCZOS)
+        big.putalpha(clear.resize(target, Image.Resampling.LANCZOS))
+        big.save(tmp, "PNG", compress_level=1)
+    elif factor != 4:
         with Image.open(tmp) as im:
             im.convert("RGB").resize(target, Image.Resampling.LANCZOS).save(tmp, "PNG", compress_level=1)
     meta = M.read(src)
@@ -459,14 +482,15 @@ def upscale_picture(src, factor, say):
 
 
 def smaller_source(path):
-    """The picture to edit, shrunk to the largest size made here, or None if it's no bigger than that. Camera
-    photos can be several times bigger, which costs the models memory and time for nothing."""
+    """The picture to edit, shrunk to the largest size made here, or None if it can be used as it is. Camera
+    photos can be several times bigger, which costs the models memory and time for nothing. See-through parts
+    become white (the engine would show whatever colour is hidden there)."""
     with Image.open(path) as im:
         if im.width * im.height <= MAX_PIXELS:
-            return None
+            return R.flatten(im) if R.see_through(im) else None
         scale = (MAX_PIXELS / (im.width * im.height)) ** 0.5
         size = (max(1, int(im.width * scale)), max(1, int(im.height * scale)))
-        return im.convert("RGB").resize(size, Image.Resampling.LANCZOS)
+        return R.flatten(im).resize(size, Image.Resampling.LANCZOS)
 
 
 def keep_unpainted(raw, src, mask):
@@ -475,7 +499,7 @@ def keep_unpainted(raw, src, mask):
     with Image.open(raw) as g:
         made = g.convert("RGB")
     with Image.open(src) as o:
-        original = o.convert("RGB")
+        original = R.flatten(o)
     with Image.open(mask) as m:
         painted = m.convert("L")
     if original.size != made.size:
@@ -490,7 +514,7 @@ def keep_unpainted(raw, src, mask):
 def save_screen_parts(source, final, scr, meta):
     """Cut a picture made for several screens into one picture per screen. Returns the new files."""
     with Image.open(source) as im:
-        full = im.convert("RGB")
+        full = im.convert("RGBA" if im.mode == "RGBA" else "RGB")
     sx, sy = full.width / scr["W"], full.height / scr["H"]
     n, files = len(scr["parts"]), []
     for i, p in enumerate(scr["parts"], 1):
@@ -524,7 +548,8 @@ def finish_files(job, say):
         else:
             say(f"Scaling up to {scr['W']} x {scr['H']}...")
         with Image.open(source) as im:
-            big = im.convert("RGB").resize((scr["W"], scr["H"]), Image.Resampling.LANCZOS)
+            big = im.convert("RGBA" if im.mode == "RGBA" else "RGB").resize((scr["W"], scr["H"]),
+                                                                            Image.Resampling.LANCZOS)
         big.save(raw, "PNG", compress_level=1)
         if source != raw:
             Path(source).unlink(missing_ok=True)
@@ -864,7 +889,7 @@ class Studio:
         frame.pack(fill="both", expand=True)
         has_key = bool(self.settings.get("gemini_key"))
         env = bool(os.environ.get("GEMINI_API_KEY", "").strip())
-        text = ("Nano Banana runs on Google's servers and is billed to your own Gemini API key.\n"
+        text = ("Nano Banana and cloud videos run on Google's servers and are billed to your own Gemini API key.\n"
                 f"Get a key at {C.KEY_PAGE} (billing must be turned on for image generation).\n\n"
                 + ("The key is saved encrypted, readable only by your Windows account on this PC." if P.IS_WIN else
                    "The key is kept in your Mac's Keychain."))
@@ -1026,6 +1051,11 @@ class Studio:
         ttk.Checkbutton(box, text='Check the words come out right (words in "quotes", or the words already in a '
                                   'picture you edit); retry or fix them if not', variable=self.text_check
                         ).grid(row=5, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        self.see_through = tk.BooleanVar(value=False)            # shown for models that can (refresh_see_through)
+        self.see_check = ttk.Checkbutton(box, text="See-through background (saved as PNG; not with a painted area)",
+                                         variable=self.see_through)
+        self.see_check.grid(row=6, column=0, columnspan=4, sticky="w", pady=(2, 0))
+        self.refresh_see_through()
         self.prompt.bind("<<Modified>>", self.on_prompt_change)
         line = tkfont.Font(root=self.root, font=self.prompt.cget("font")).metrics("linespace")
         stack.add("prompt", box, filler=True, least=lambda: (
@@ -1379,7 +1409,12 @@ class Studio:
             bits.append(f"style {Path(a['lora']).stem} {a['lora_weight']}")
         self.adv_note.configure(text=("Advanced: " + ", ".join(bits) + "  (More > Advanced settings)") if bits else "")
 
+    def refresh_see_through(self):
+        if hasattr(self, "see_check"):
+            self.see_check.grid() if self.profile.get("see_through") else self.see_check.grid_remove()
+
     def refresh_model_list(self):
+        self.refresh_see_through()
         self.model_box.configure(values=[self.model_label(k) for k in PROFILES])
         self.model_var.set(self.model_label(self.model_key))
         p = self.profile
@@ -1477,6 +1512,7 @@ class Studio:
             name += "  + painted area"
         self.edit_label.configure(text=name)
         self.refs_refresh()
+        self.update_size_label()                 # a painted area can change the price
 
     def prompt_title(self):
         if self.mode.get() == "edit":
@@ -1751,14 +1787,14 @@ class Studio:
         note = "" if exact else f"  (rounded to {w} x {h}: {self.profile['name']} needs multiples of {self.profile['align']})"
         if self.profile.get("cloud"):
             if self.mode.get() == "edit":
-                size = C.size_for_pixels(w * h)
+                size = C.request_size(w, h, bool(self.edit_mask) and bool(self.profile.get("cloud_paint")))
                 text = (f"Google keeps the picture's shape, at {size} size  ·  about ${C.PRICE_USD[size]:.2f}  ·  "
                         "usually 10-40 s  ·  no seeds")
             else:
                 scr = self.screen_choice()
                 rw, rh = (scr["W"], scr["H"]) if scr else (w, h)
                 aspect, size = C.nearest_aspect(rw, rh), C.size_for_pixels(w * h)
-                ow, oh = C.SIZES_1K[aspect][0] * C.SCALE[size], C.SIZES_1K[aspect][1] * C.SCALE[size]
+                ow, oh = C.output_size(self.profile["cloud_model"], aspect, size)
                 cw, ch = C.crop_size(ow, oh, rw / rh)
                 trim = "" if (cw, ch) == (ow, oh) else f", trimmed to {cw} x {ch}"
                 after = ""
@@ -1886,9 +1922,9 @@ class Studio:
         mask = self.edit_mask if (editing and self.edit_mask and Path(self.edit_mask).exists()) else None
         if editing and not mask and not self.can_edit(warn=not quiet):
             return None
-        if mask and self.profile.get("cloud"):
-            return problem("Paint an area", "Nano Banana can't use a painted area. Clear the painted area, or "
-                                            "choose a model on this PC.")
+        if mask and self.profile.get("cloud") and not self.profile.get("cloud_paint"):
+            return problem("Paint an area", "Nano Banana 2.1 can't use a painted area. Choose Nano Banana 3 or a "
+                                            "model on this PC, or clear the painted area.")
         self.refs_refresh()                    # drops pictures that were moved or deleted
         refs = [str(p) for p in self.refs]
         if refs and self.refs_problem():
@@ -1913,7 +1949,8 @@ class Studio:
             seed = "random"                    # chosen when it runs, so queued copies differ
         out_dir = Path(self.out_dir.get().strip() or DEFAULT_OUT)
         scr = None if editing else self.screen_choice()
-        return dict(model=self.model_key, editing=editing, mask=str(mask) if mask else None,
+        see = bool(self.profile.get("see_through") and self.see_through.get() and not mask)
+        return dict(model=self.model_key, editing=editing, mask=str(mask) if mask else None, see_through=see,
                     prompt=prompt, w=size[0], h=size[1], seed=seed,
                     edit_src=str(self.edit_src) if editing else None, out_dir=str(out_dir),
                     fmt=self.fmt.get(), save_txt=self.save_txt.get(), authors=self.authors.get().strip(),
@@ -1922,7 +1959,8 @@ class Studio:
                     upscale=bool(scr) and self.upscale.get(), split=bool(scr) and self.split.get(),
                     ai_upscale=bool(scr) and self.upscale.get() and self.ai_upscale.get() and UPSCALER.exists(),
                     adv=adv, label="", refs=refs,
-                    text_check=self.text_check.get() and (bool(D.quoted_text(prompt)) or (editing and not mask)))
+                    text_check=self.text_check.get() and not see and
+                    (bool(D.quoted_text(prompt)) or (editing and not mask)))
 
     def memory_need(self, spec):
         """(GB a request usually needs, GB the computer can promise now or None)."""
@@ -2033,6 +2071,16 @@ class Studio:
             except Exception as e:
                 job.get("ref_dir") and shutil.rmtree(job["ref_dir"], ignore_errors=True)
                 return self.launch_failed(spec, f"The picture to edit couldn't be read: {e}", interactive)
+        elif mask:
+            try:
+                with Image.open(edit_pic) as im:
+                    if R.see_through(im):                # the engine can't read these
+                        job["ref_dir"] = Path(tempfile.mkdtemp(prefix="moss-refs-"))
+                        edit_pic = str(job["ref_dir"] / "edit.png")
+                        R.flatten(im).save(edit_pic, "PNG", compress_level=1)
+            except Exception as e:
+                job.get("ref_dir") and shutil.rmtree(job["ref_dir"], ignore_errors=True)
+                return self.launch_failed(spec, f"The picture to edit couldn't be read: {e}", interactive)
         if refs:
             try:
                 job["ref_dir"] = job.get("ref_dir") or Path(tempfile.mkdtemp(prefix="moss-refs-"))
@@ -2062,7 +2110,7 @@ class Studio:
                 cmd += ["-r", picture]                   # picture 1, 2, ... in the order given
             engine_prompt += profile["edit"]["prompt_suffix"]
         elif mask:
-            cmd += ["-i", spec["edit_src"], "--mask", mask, "--strength", "1.0"]
+            cmd += ["-i", edit_pic, "--mask", mask, "--strength", "1.0"]
         if adv["negative"] and not use_edit:
             cmd += ["-n", adv["negative"]]
         if adv["lora"]:
@@ -2111,11 +2159,15 @@ class Studio:
             return self.launch_failed(spec, "Nano Banana needs your Gemini API key.", interactive)
         profile = PROFILES[spec["model"]]
         editing, scr, w, h = spec["editing"], spec["screen"], spec["w"], spec["h"]
+        mask = spec.get("mask") if editing else None
+        if mask and not profile.get("cloud_paint"):
+            return self.launch_failed(spec, f"{profile['name']} can't use a painted area.", interactive)
+        see = bool(spec.get("see_through") and profile.get("see_through") and not mask)
         if editing:
             with Image.open(spec["edit_src"]) as im:
                 sw, sh = im.size
-            aspect, size, target = None, C.size_for_pixels(sw * sh), None
-            label = f"{size}_edit"
+            aspect, size, target = None, C.request_size(sw, sh, bool(mask)), None
+            label = f"{size}_{'inpaint' if mask else 'edit'}"
         else:
             rw, rh = (scr["W"], scr["H"]) if scr else (w, h)
             aspect, size, target = C.nearest_aspect(rw, rh), C.size_for_pixels(w * h), rw / rh
@@ -2125,6 +2177,8 @@ class Studio:
         refs = spec.get("refs") or []
         if refs and not editing:
             label += "_refs"
+        if see:
+            label += "_clear"
         price = C.PRICE_USD[size]
         if not self.settings.get("cloud_ok"):
             if not interactive:
@@ -2139,7 +2193,7 @@ class Studio:
                 return False
             self.settings["cloud_ok"] = True
         stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-        final = Path(spec["out_dir"]) / f"{profile['prefix']}_{stamp}_{label}.{spec['fmt']}"
+        final = Path(spec["out_dir"]) / f"{profile['prefix']}_{stamp}_{label}.{'png' if see else spec['fmt']}"
         when = datetime.now()
         prompt = spec["prompt"]
         src_name = Path(spec["edit_src"]).name if editing else None
@@ -2152,8 +2206,8 @@ class Studio:
                    tokens=self.count_tokens(prompt), save_txt=spec["save_txt"], when=when, meta=meta, profile=profile,
                    steps="n/a", cfg="n/a", edit_src=src_name, edit_path=spec["edit_src"] if editing else None,
                    screen=scr, shape=spec["shape"], tier=spec["tier"], model=spec["model"],
-                   upscale=spec["upscale"], split=spec["split"], ai_upscale=spec["ai_upscale"],
-                   cancelled=False, cloud=True, proc=None, api_key=api_key,
+                   upscale=spec["upscale"], split=spec["split"], ai_upscale=spec["ai_upscale"] and not see,
+                   cancelled=False, cloud=True, proc=None, api_key=api_key, mask=mask, see_through=see,
                    aspect=aspect, size=size, target=target, price=price, spec=spec,
                    refs=ref_names, ref_paths=refs)
         self.begin_ui("Sending to Google..." + (f"  [{spec['label']}]" if spec["label"] else ""))
@@ -2167,7 +2221,16 @@ class Studio:
         say("Waiting for Google (usually 10-40 seconds)...")
         try:
             images = []
-            if job["edit_path"]:
+            see = job.get("see_through")
+            if job.get("mask"):
+                pass                                # N.paint reads the picture itself
+            elif job["edit_path"] and see:          # keep any see-through parts it already has
+                with Image.open(job["edit_path"]) as im:
+                    im = im.convert("RGBA") if R.see_through(im) else im.convert("RGB")
+                    if im.width * im.height > MAX_PIXELS:
+                        im.thumbnail((MAX_SIDE, MAX_SIDE), Image.Resampling.LANCZOS)
+                    images.append(N.packed(im))
+            elif job["edit_path"]:
                 mime = "image/jpeg" if Path(job["edit_path"]).suffix.lower() in (".jpg", ".jpeg") else "image/png"
                 small = smaller_source(job["edit_path"])
                 if small:
@@ -2180,8 +2243,13 @@ class Studio:
             count = len(refs) + len(images)
             for r in refs:
                 images.append((R.jpeg_bytes(r, job["profile"], count), "image/jpeg"))
-            picture = C.generate(job["api_key"], job["prompt"], aspect=job["aspect"], size=job["size"],
-                                 images=images)
+            if job.get("mask"):
+                buf = io.BytesIO()
+                N.paint(job["api_key"], job["prompt"], job["edit_path"], job["mask"]).save(buf, "PNG", compress_level=1)
+                picture = buf.getvalue()
+            else:
+                picture = C.generate(job["api_key"], job["prompt"], aspect=job["aspect"], size=job["size"],
+                                     images=images, model=job["profile"]["cloud_model"], see_through=bool(see))
         except (C.CloudError, OSError) as e:
             self.events.put(("done", (job, None, str(e))))
             return
@@ -2190,7 +2258,8 @@ class Studio:
             return
         try:
             with Image.open(io.BytesIO(picture)) as im:
-                im = im.convert("RGB")
+                clear = bool(see) and R.see_through(im)
+                im = im.convert("RGBA" if clear else "RGB")
                 if job["target"]:                     # trim to the exact shape asked for
                     cw, ch = C.crop_size(im.width, im.height, job["target"])
                     left, top = (im.width - cw) // 2, (im.height - ch) // 2
@@ -2205,7 +2274,10 @@ class Studio:
                 settings += f", for screens: {names}" + (f", scaled to {job['screen']['W']}x{job['screen']['H']}"
                                                          if job["upscale"] else "")
             if job["edit_src"]:
-                settings += f", edit of {job['edit_src']}"
+                settings += (f", {'inpaint (painted area; the rest kept exactly)' if job.get('mask') else 'edit'} of "
+                             f"{job['edit_src']}")
+            if see:
+                settings += ", see-through background" if clear else ", see-through asked for but Google made it solid"
             if job.get("refs"):
                 settings += ", reference pictures: " + ", ".join(job["refs"])
             job["meta"]["settings"] = settings
@@ -2224,7 +2296,7 @@ class Studio:
             self.run_fix(job)
             return
         if job.get("cloud"):
-            self.run_cloud(job)
+            V.run_cloud(self, job) if job.get("video") else self.run_cloud(job)
             return
         proc, buf = job["proc"], b""
         while True:
@@ -2554,8 +2626,7 @@ class Studio:
         try:
             with Image.open(self.current) as im:
                 im.draft("RGB", (box_w, box_h))
-                im = im.convert("RGB")
-                im.thumbnail((box_w, box_h), Image.Resampling.LANCZOS)
+                im = R.shown(im, (box_w, box_h))
                 self.preview_img = ImageTk.PhotoImage(im)
             self.preview.configure(image=self.preview_img, text="")
         except Exception as e:
@@ -2630,6 +2701,7 @@ class Studio:
             self.mode.set("new")
             self.on_mode_change()
         self.select_model(model)
+        self.see_through.set(", see-through" in M.read(path).get("settings", ""))
         if prompt:
             self.prompt.delete("1.0", "end")
             self.prompt.insert("1.0", prompt)

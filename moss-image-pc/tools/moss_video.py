@@ -6,7 +6,9 @@ The still carries the details (prompt, settings) like any picture, so the galler
 show it; wherever a still has a video next to it, opening it plays the video.
 
 Measured on an RTX 4070 Ti SUPER (16 GB), 480 x 832, 5 seconds: Fast (4 steps with the Lightning add-on) about
-3 minutes, Best (30 steps) about 22 minutes. Video needs an NVIDIA card: on other graphics a clip takes hours.
+3 minutes, Best (30 steps) about 22 minutes. Making clips here needs an NVIDIA card: on other graphics a clip
+takes hours. The Cloud choice has Google's Gemini Omni Flash make the clip instead (720p, with sound), on any
+computer, billed to the user's own Gemini API key.
 """
 import json
 import os
@@ -25,8 +27,10 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
+import moss_cloud as C
 import moss_meta as M
 import moss_platform as P
+import moss_refs as R
 import moss_updates as U
 
 
@@ -73,17 +77,33 @@ QUALITIES = {
     "best": dict(name="Best", label="Best (about 25 minutes)", steps=20, high=10, cfg=3.5, loras=False,
                  step_secs=42.0, base=60.0,
                  note="30 full steps. More movement and follows the prompt more closely; about 7 times slower."),
+    "cloud": dict(name="Cloud", label="Cloud (Google)", steps=0, high=0, cfg=0, loras=False, cloud=True,
+                  note="Made by Google's Gemini Omni 1.2 Flash, in 720p with sound. Doesn't use this computer's "
+                       "graphics card. Your picture and motion text go to Google."),
 }
 DEFAULT_QUALITY = "fast"
 DEFAULT_MOTION = "Gentle natural motion; the camera slowly pushes in."
 PREFIX = "wanvideo"
+CLOUD_PREFIX = "omnivideo"
+CLOUD_TIME = "about a minute or less, depending on Google"
 VIDEO_TYPES = (".mp4", ".webm")
 _download_lock = threading.Lock()                      # one download at a time
 
 
 def profile(quality):
     q = QUALITIES[quality]
+    if q.get("cloud"):
+        return dict(name="Gemini Omni 1.2 Flash video (Google cloud)", prefix=CLOUD_PREFIX,
+                    license="Google Gemini API terms", exact_tokens=False)
     return dict(name=f"Wan 2.2 video ({q['name']})", prefix=PREFIX, license=LICENSE, exact_tokens=False)
+
+
+def is_cloud(quality):
+    return bool(QUALITIES[quality].get("cloud"))
+
+
+def length_secs(length):
+    return round((LENGTHS[length] - 1) / FPS)
 
 
 def model_name(key):
@@ -107,6 +127,8 @@ def ffmpeg_path(root):
 
 
 def needed(quality=None):
+    if quality and is_cloud(quality):
+        return []
     files = [HIGH, LOW, VAE, TEXT]
     if quality is None or QUALITIES[quality]["loras"]:
         files += [LORA_HIGH, LORA_LOW]
@@ -114,7 +136,10 @@ def needed(quality=None):
 
 
 def missing(root, quality=None):
-    """What still has to be downloaded: models\\ paths, plus "ffmpeg"."""
+    """What still has to be downloaded: models\\ paths, plus "ffmpeg". Cloud clips need nothing (without FFmpeg,
+    their still is the first frame)."""
+    if quality and is_cloud(quality):
+        return []
     gone = [rel for rel in needed(quality) if not (root / "models" / rel).exists()]
     if not ffmpeg_path(root):
         gone.append("ffmpeg")
@@ -134,6 +159,8 @@ def unsupported(root):
 
 def problem(root, quality):
     """Why a clip can't be made now ('' when it can)."""
+    if is_cloud(quality):
+        return ""                                        # the API key is checked when it starts
     why = unsupported(root)
     if why:
         return why
@@ -211,6 +238,11 @@ def size_for(w, h):
     return width, height
 
 
+def cloud_size(w, h):
+    """Google makes wide (16:9) or tall (9:16) clips only; the picture is trimmed to whichever is closer."""
+    return (1280, 720) if w >= h else (720, 1280)
+
+
 def picture_size(path):
     with Image.open(path) as im:
         im = ImageOps.exif_transpose(im)
@@ -228,6 +260,8 @@ def estimate_secs(settings, quality, frames, w, h):
 
 
 def estimate_text(settings, quality, frames, w, h):
+    if is_cloud(quality):
+        return CLOUD_TIME
     secs = estimate_secs(settings, quality, frames, w, h)
     if secs >= 5400:
         return f"about {secs / 3600:.1f} hours"
@@ -278,7 +312,7 @@ def make_spec(app, src, motion, length=DEFAULT_LENGTH, quality=DEFAULT_QUALITY, 
     gm = G()
     motion = gm.tidy_prompt(motion or "") or DEFAULT_MOTION
     out_dir = Path(app.out_dir.get().strip() or gm.DEFAULT_OUT)
-    w, h = size_for(*picture_size(src))
+    w, h = (cloud_size if is_cloud(quality) else size_for)(*picture_size(src))
     return dict(video=True, model=f"video:{quality}", quality=quality, frames=LENGTHS[length], length=length,
                 edit_src=str(src), prompt=motion, w=w, h=h, seed=seed, out_dir=str(out_dir), editing=False,
                 mask=None, refs=[], label=label or f"Video: {motion[:40]}", save_txt=app.save_txt.get(),
@@ -289,9 +323,10 @@ def make_spec(app, src, motion, length=DEFAULT_LENGTH, quality=DEFAULT_QUALITY, 
 def start_frame(src, w, h, dest):
     """The picture, cropped to the clip's shape from the middle and resized, as the first frame."""
     with Image.open(src) as im:
-        im = ImageOps.exif_transpose(im).convert("RGB")
+        im = R.flatten(ImageOps.exif_transpose(im))
         im = ImageOps.fit(im, (w, h), Image.Resampling.LANCZOS)
-        im.save(dest, "PNG")
+        im.info = {}                                     # no details from the picture's file go along
+        im.save(dest, quality=95)                        # (quality is for JPEG; PNG ignores it)
 
 
 def launch(app, spec, interactive=True):
@@ -299,6 +334,8 @@ def launch(app, spec, interactive=True):
     gm = G()
     root = gm.ROOT
     quality = spec["quality"]
+    if is_cloud(quality):
+        return launch_cloud(app, spec, interactive)
     why = problem(root, quality)
     if not why and not Path(spec["edit_src"]).exists():
         why = "The picture to animate is gone."
@@ -365,6 +402,92 @@ def launch(app, spec, interactive=True):
     return True
 
 
+def cloud_ready(app, secs, parent=None):
+    """Ask for the API key and, the first time, whether sending the picture and the price are fine."""
+    gm = G()
+    if not C.find_key(app.settings):
+        app.edit_api_key()
+        if not C.find_key(app.settings):
+            return False
+    if not app.settings.get("cloud_video_ok"):
+        if not gm.messagebox.askokcancel(
+                "Cloud video (Google)",
+                f"This sends the picture and your motion text to Google, and each video is billed to your Gemini API "
+                f"key (about ${C.video_price(secs):.2f} for {secs} seconds). Google still charges for a video that is "
+                "cancelled after it starts.\n\nVideos from Google carry its invisible SynthID watermark. Continue? "
+                "(You won't be asked again.)", parent=parent or app.root):
+            return False
+        app.settings["cloud_video_ok"] = True
+    return True
+
+
+def launch_cloud(app, spec, interactive=True):
+    """Start one clip on Google's servers. Returns True if it started."""
+    gm = G()
+    secs = length_secs(spec["length"])
+    if not Path(spec["edit_src"]).exists():
+        return app.launch_failed(spec, "The picture to animate is gone.", interactive)
+    if interactive and not cloud_ready(app, secs):
+        return False
+    api_key = C.find_key(app.settings)
+    if not api_key:
+        return app.launch_failed(spec, "Cloud videos need your Gemini API key.", interactive)
+    if not app.settings.get("cloud_video_ok"):
+        return app.launch_failed(spec, "Cloud videos haven't been confirmed in the window yet.", interactive)
+    try:
+        Path(spec["out_dir"]).mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        return app.launch_failed(spec, f"Can't use the output folder: {e}", interactive)
+    w, h, when, price = spec["w"], spec["h"], datetime.now(), C.video_price(secs)
+    final = Path(spec["out_dir"]) / f"{CLOUD_PREFIX}_{when:%Y-%m-%d_%H-%M-%S}_{w}x{h}_{secs}s.mp4"
+    src_name, prof = Path(spec["edit_src"]).name, profile(spec["quality"])
+    settings = f"{w}x{h}, {secs} s with sound, about ${price:.2f}, model {prof['name']}, animated from {src_name}"
+    meta = dict(title="Video: " + gm.auto_title(spec["prompt"]), subject=f"Animated from {src_name}",
+                comment=spec["prompt"], authors=spec["authors"], copyright=spec["copyright"], tags=spec["tags"],
+                software=gm.SOFTWARE, date_taken=when.strftime("%Y:%m:%d %H:%M:%S"), settings=settings)
+    job = dict(video=True, cloud=True, quality=spec["quality"], frames=spec["frames"], secs=secs, price=price,
+               prompt=spec["prompt"], w=w, h=h, seed="n/a", final=final,
+               raw=final.with_name(final.stem + ".engine.mp4"), meta=meta, profile=prof, model=spec["model"],
+               spec=spec, cancelled=False, when=when, save_txt=spec["save_txt"], edit_src=src_name, proc=None,
+               api_key=api_key, shape="", tier="")
+    job["ref_dir"] = Path(tempfile.mkdtemp(prefix="moss-video-"))
+    job["first"] = job["ref_dir"] / "first.jpg"
+    try:
+        start_frame(spec["edit_src"], w * 3 // 2, h * 3 // 2, job["first"])      # 1080p: Google likes sharp pictures
+    except Exception as e:
+        shutil.rmtree(job["ref_dir"], ignore_errors=True)
+        return app.launch_failed(spec, f"The picture couldn't be read: {e}", interactive)
+    app.begin_ui(f"Sending the picture to Google for a {secs}-second video..." +
+                 (f"  [{spec['label']}]" if spec.get("label") and spec.get("queued") else ""))
+    app.job = job
+    threading.Thread(target=app.run_job, args=(job,), daemon=True).start()
+    return True
+
+
+def run_cloud(app, job):
+    """Worker thread for a cloud clip: ask Google, save the file, then finish it like a local clip."""
+    def say(msg):
+        if not job["cancelled"]:
+            app.events.put(("status", msg))
+    say(f"Waiting for Google to make the video ({CLOUD_TIME})...")
+    files = error = None
+    try:
+        data = C.generate_video(job["api_key"], job["prompt"], job["first"].read_bytes(),
+                                "16:9" if job["w"] > job["h"] else "9:16", job["secs"],
+                                cancelled=lambda: job["cancelled"], say=say)
+        if data and not job["cancelled"]:
+            job["raw"].write_bytes(data)
+            app.events.put(("saving", job))
+            files = finish(job, say)
+    except C.CloudError as e:
+        error = str(e)
+    except Exception as e:
+        error = f"Google's video could not be saved: {e}"
+    finally:
+        shutil.rmtree(job["ref_dir"], ignore_errors=True)
+    app.events.put(("done", (job, files, error)))
+
+
 def on_line(app, job, line):
     """Progress from the engine. Wan 2.2 samples in two passes (high-noise, then low-noise), each counting its own
     steps; this shows them as one count. Returns True when the line was progress."""
@@ -396,19 +519,22 @@ def finish(job, say):
     ff = ffmpeg_path(G().ROOT)
     middle = (job["frames"] - 1) / FPS / 2
     tmp = still.with_name(still.stem + ".tmp.jpg")
-    subprocess.run([str(ff), "-y", "-loglevel", "error", "-ss", f"{middle:.2f}", "-i", str(final), "-frames:v", "1",
-                    "-q:v", "2", str(tmp)], capture_output=True, timeout=120,
-                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if ff:
+        subprocess.run([str(ff), "-y", "-loglevel", "error", "-ss", f"{middle:.2f}", "-i", str(final), "-frames:v",
+                        "1", "-q:v", "2", str(tmp)], capture_output=True, timeout=120,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if not tmp.exists():                                 # fall back to the first frame
-        with Image.open(Path(job["ref_dir"]) / "first.png") as im:
+        with Image.open(job.get("first") or Path(job["ref_dir"]) / "first.png") as im:
             im.convert("RGB").save(tmp, "JPEG", quality=92)
     M.write(still, job["meta"], source=tmp, jpeg_quality=92)
     tmp.unlink(missing_ok=True)
     if job.get("save_txt"):
         lines = ["Motion prompt:", job["prompt"], "", f"Video: {final.name}", f"Still: {still.name}",
                  f"Model: {job['profile']['name']}", f"Animated from: {job['edit_src']}",
-                 f"Size: {job['w']} x {job['h']}", f"Frames: {job['frames']} at {FPS} fps", f"Seed: {job['seed']}",
-                 f"Made: {job['when']:%Y-%m-%d %H:%M:%S}"]
+                 f"Size: {job['w']} x {job['h']}"]
+        lines += ([f"Length: {job['secs']} seconds, with sound", f"Price: about ${job['price']:.2f}"]
+                  if job.get("cloud") else [f"Frames: {job['frames']} at {FPS} fps", f"Seed: {job['seed']}"])
+        lines.append(f"Made: {job['when']:%Y-%m-%d %H:%M:%S}")
         try:
             still.with_suffix(".txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
         except OSError:
@@ -429,10 +555,7 @@ def open_dialog(app, picture):
     if video_for(picture):
         messagebox.showinfo("Animate", "This is a still from a video. It will be animated as a picture: "
                                        "the new clip starts from this frame.")
-    why = unsupported(root)
-    if why:
-        messagebox.showinfo("Animate", why)
-        return
+    not_here = unsupported(root)                         # this computer can't; Google still can
     win, f = app.make_window("Animate a picture")
     try:
         with Image.open(picture) as im:
@@ -443,7 +566,7 @@ def open_dialog(app, picture):
         win.destroy()
         messagebox.showerror("Animate", f"That picture couldn't be read: {e}")
         return
-    w, h = size_for(*picture_size(picture))
+    full = picture_size(picture)
     top = ttk.Frame(f)
     top.pack(fill="x")
     pic = ttk.Label(top, image=photo)
@@ -480,13 +603,17 @@ def open_dialog(app, picture):
                           else DEFAULT_LENGTH)
     quality = tk.StringVar(value=app.settings.get("video_quality") if app.settings.get("video_quality") in QUALITIES
                            else DEFAULT_QUALITY)
+    if not_here:
+        quality.set("cloud")
     ttk.Label(opts, text="Length").grid(row=0, column=0, sticky="w")
     for i, name in enumerate(LENGTHS):
         ttk.Radiobutton(opts, text=name, value=name, variable=length).grid(row=0, column=1 + i, sticky="w", padx=(8, 0))
     ttk.Label(opts, text="Quality").grid(row=1, column=0, sticky="w", pady=(4, 0))
     for i, (key, q) in enumerate(QUALITIES.items()):
-        ttk.Radiobutton(opts, text=q["name"], value=key, variable=quality).grid(row=1, column=1 + i, sticky="w",
-                                                                                padx=(8, 0), pady=(4, 0))
+        b = ttk.Radiobutton(opts, text=q["name"], value=key, variable=quality)
+        b.grid(row=1, column=1 + i, sticky="w", padx=(8, 0), pady=(4, 0))
+        if not_here and not is_cloud(key):
+            b.state(["disabled"])
     info = ttk.Label(f, text="", style="Hint.TLabel", wraplength=640, justify="left")
     info.pack(fill="x", pady=(8, 0))
     status = ttk.Label(f, text="", wraplength=640, justify="left")
@@ -499,20 +626,29 @@ def open_dialog(app, picture):
 
     def refresh(*_):
         frames, key = LENGTHS[length.get()], quality.get()
-        info.configure(text=f"{w} x {h}, {FPS} frames a second, {estimate_text(app.settings, key, frames, w, h)}. "
-                            f"{QUALITIES[key]['note']}  Model: Wan 2.2 ({LICENSE}).")
+        w, h = (cloud_size if is_cloud(key) else size_for)(*full)
+        if is_cloud(key):
+            info.configure(text=f"{w} x {h}, about ${C.video_price(length_secs(length.get())):.2f} billed to your Gemini "
+                                f"API key. Takes {CLOUD_TIME}. {QUALITIES[key]['note']} The picture is trimmed to "
+                                f"{'16:9' if w > h else '9:16'}."
+                                + ("" if C.find_key(app.settings) else "  You'll be asked for your API key."))
+        else:
+            info.configure(text=f"{w} x {h}, {FPS} frames a second, {estimate_text(app.settings, key, frames, w, h)}. "
+                                f"{QUALITIES[key]['note']}  Model: Wan 2.2 ({LICENSE}).")
         gone = missing(root, key)
         if downloading():
             get_btn.state(["disabled"])
         elif gone:
             get_btn.state(["!disabled"])
+            if not get_btn.winfo_manager():              # Cloud had hidden it
+                get_btn.pack(side="left")
         for btn in (now_btn, queue_btn):
             btn.state(["disabled"] if gone else ["!disabled"])
         if gone and not downloading():
             status.configure(text=f"The video files aren't on this computer yet: {DOWNLOAD_TEXT} to download "
                                   "(Wan 2.2 from Hugging Face and FFmpeg from PyPI), each checked as it arrives.")
         elif not gone and not downloading():
-            status.configure(text="")
+            status.configure(text=(not_here + " Google's Cloud choice works here.") if not_here else "")
             get_btn.pack_forget()
 
     def spec():
@@ -530,6 +666,8 @@ def open_dialog(app, picture):
             win.destroy()
 
     def add():
+        if is_cloud(quality.get()) and not cloud_ready(app, length_secs(length.get()), win):
+            return
         s = app.queue_add(spec(), label=f"Video: {motion.get('1.0', 'end').strip()[:40] or DEFAULT_MOTION[:40]}")
         gm.X.refresh_queue_window(app)
         if not app.job:

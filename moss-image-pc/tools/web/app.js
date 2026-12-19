@@ -167,13 +167,14 @@ function updateMode() {
   $('size-new').hidden = edit;
   $('compare').hidden = edit;
   const painted = edit && hasPaint();
+  $('see-through-wrap').hidden = !(m && m.see_through) || painted;
   $('prompt-label').textContent = !edit ? (S.refs.length ? 'What should the new picture show?' : 'What do you want to see?')
     : painted ? 'What goes in the painted area?' : 'What should change?';
   $('prompt').placeholder = !edit ? 'A cozy cabin in a snowy forest at dusk, warm light in the windows'
     : painted ? 'A red sports car' : 'Make it night, with the windows lit';
   let note = 'Choose the picture to change. With an instruction ("make it night"), the whole picture is redrawn; paint an area to change only that part and keep the rest exactly.';
   if (edit && m) {
-    if (m.cloud && painted) note = "Nano Banana can't use a painted area: clear it, or pick a model that runs on the computer.";
+    if (!m.paint && painted) note = "Nano Banana 2.1 can't use a painted area: clear it, or pick Nano Banana 3 or a model that runs on the computer.";
     else if (!m.cloud && !m.edit && !painted) note = (m.no_edit || `${m.name} can't follow edit instructions.`).replace('click Paint area... and paint', 'tap Paint area and paint');
     else if (painted) note = 'Only the painted area changes; the rest of the picture is kept exactly.';
   }
@@ -263,7 +264,7 @@ function collect() {
   const p = {
     mode: S.mode, prompt: $('prompt').value, model: m ? m.key : '', shape: $('shape').value, tier: +$('tier').value,
     w: +$('cw').value, h: +$('ch').value, count: +$('count').value, seed: $('seed').value.trim() || 'random',
-    text_check: $('text-check').checked, screen_upscale: $('screen-upscale').checked, screen_split: $('screen-split').checked,
+    text_check: $('text-check').checked, see_through: $('see-through').checked && !$('see-through-wrap').hidden, screen_upscale: $('screen-upscale').checked, screen_split: $('screen-split').checked,
   };
   if (m && !m.cloud) {
     p.adv = { steps: +$('adv-steps').value || null, cfg: +$('adv-cfg').value || null,
@@ -889,8 +890,9 @@ function usingSelect(list) {
 async function runTask(params, out, onDone) {
   out.textContent = ''; out.append(el('p', { class: 'hint' }, el('span', { class: 'spin' }), 'Starting...'));
   let t;
-  try { t = await api('/api/task', params); }
+  try { t = await withConfirm('/api/task', params); }
   catch (e) { out.textContent = ''; out.append(el('p', { class: 'warn' }, e.message)); return; }
+  if (!t) { out.textContent = ''; return; }       // the price was turned down
   S.sheetTask = t.id; poll(true);
   const id = t.id;
   for (;;) {
@@ -958,16 +960,19 @@ function describeSheet(name) {
 function upscaleSheet(info) {
   if (!info) return;
   const out = el('div');
-  const choice = (f) => el('button', { class: 'btn', type: 'button', onclick: () => {
-    runTask({ kind: 'upscale', name: info.name, factor: f }, out, (name) => {
+  const has = S.opts.upscalers;
+  const choice = (f, using) => el('button', { class: 'btn', type: 'button', onclick: () => {
+    runTask({ kind: 'upscale', name: info.name, factor: f, using }, out, (name) => {
       out.append(el('p', {}, 'Saved a bigger copy.'), el('div', { class: 'row-btns' },
         el('button', { class: 'primary', type: 'button', onclick: () => { closeSheet(); openViewer([name], 0); } }, 'Open it')));
       if (S.gallery.loaded) loadGallery(true);
     });
-  } }, `${f}x: ${info.width * f} x ${info.height * f}`);
+  } }, `${f}x: ${info.width * f} x ${info.height * f}${using === 'cloud' ? ' with Google' : ''}`);
   openSheet('Make a bigger copy',
-    el('p', { class: 'hint' }, 'AI upscaling (Real-ESRGAN) on the computer. The original is kept; the copy is saved next to it.'),
-    el('div', { class: 'choice' }, choice(2), choice(4)), out);
+    el('p', { class: 'hint' }, 'The original is kept; the copy is saved next to it.'
+      + (has.local ? ' On the computer it is free (Real-ESRGAN).' : '')
+      + (has.cloud ? ' Google (Nano Banana 3) redraws fine detail and costs about $0.05 to $0.34; you see the price first.' : '')),
+    el('div', { class: 'choice' }, has.local ? [choice(2, 'local'), choice(4, 'local')] : [], has.cloud ? [choice(2, 'cloud'), choice(4, 'cloud')] : []), out);
 }
 
 function fixSheet(info) {
@@ -996,7 +1001,8 @@ function animateSheet(info) {
   const hint = el('p', { class: 'hint' });
   const showHint = () => {
     const q = vo.qualities.find((x) => x.name === quality.value);
-    hint.textContent = `${q.note} Usually ${vo.estimates[q.key][length.value]} on the computer.`;
+    hint.textContent = q.cloud ? `${q.note} About ${vo.prices[length.value]}, billed to your Gemini API key.`
+      : `${q.note} Usually ${vo.estimates[q.key][length.value]} on the computer.`;
   };
   length.addEventListener('click', showHint); quality.addEventListener('click', showHint); showHint();
   const go = el('button', { class: 'primary wide', type: 'button', onclick: async () => {
@@ -1009,7 +1015,7 @@ function animateSheet(info) {
     finally { go.disabled = false; }
   } }, 'Animate');
   openSheet('Animate this picture',
-    el('p', { class: 'hint' }, 'Makes a short video that starts from this picture (Wan 2.2, on the computer). Describe what moves and what the camera does; the picture itself is kept.'),
+    el('p', { class: 'hint' }, 'Makes a short video that starts from this picture. Describe what moves and what the camera does; the picture itself is kept.'),
     el('label', { class: 'field' }, el('span', {}, 'Motion'), motion),
     el('div', { class: 'field' }, el('span', {}, 'Length'), length),
     el('div', { class: 'field' }, el('span', {}, 'Quality'), quality),

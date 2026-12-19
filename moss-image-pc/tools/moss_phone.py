@@ -22,6 +22,7 @@ from PIL import Image, ImageOps
 
 import moss_cloud as C
 import moss_describe as D
+import moss_google as N
 import moss_meta as M
 import moss_platform as P
 import moss_refs as R
@@ -69,10 +70,10 @@ def price_for(spec):
     """Google's price for one Nano Banana picture of this request."""
     if spec["editing"] and spec.get("edit_src"):
         with Image.open(spec["edit_src"]) as im:
-            pixels = im.width * im.height
+            w, h = im.size
     else:
-        pixels = spec["w"] * spec["h"]
-    return C.PRICE_USD[C.size_for_pixels(pixels)]
+        w, h = spec["w"], spec["h"]
+    return C.PRICE_USD[C.request_size(w, h, bool(spec.get("mask")))]
 
 
 class Pictures:
@@ -182,8 +183,7 @@ class Pictures:
                 cache.parent.mkdir(exist_ok=True)
                 with _making_copies, Image.open(path) as im:
                     im.draft("RGB", (size * 2, size * 2))
-                    im = im.convert("RGB")
-                    im.thumbnail((size, size), Image.Resampling.LANCZOS)
+                    im = R.shown(im, (size, size))
                     tmp = cache.with_suffix(f".{secrets.token_hex(3)}.tmp")
                     im.save(tmp, "JPEG", quality=quality)
                     tmp.replace(cache)
@@ -289,7 +289,8 @@ class Bridge(Pictures):
                     key=key, name=p["name"], note=p.get("note", ""), license=p.get("license", ""), cloud=cloud,
                     available=available, edit=can_take,
                     refs=(R.limits(p) or {}).get("max", 0) if can_take else 0,
-                    no_edit=p.get("no_edit") or "", paint=not cloud, steps=p["steps"], cfg=p["cfg"],
+                    no_edit=p.get("no_edit") or "", paint=not cloud or bool(p.get("cloud_paint")),
+                    see_through=bool(p.get("see_through")), steps=p["steps"], cfg=p["cfg"],
                     sampler=p["sampler"] or "", adv=dict(steps=adv["steps"], cfg=adv["cfg"], negative=adv["negative"],
                                                          sampler=adv["sampler"])))
             screens = [dict(label=label, W=o["W"], H=o["H"], parts=len(o["parts"]))
@@ -305,7 +306,8 @@ class Bridge(Pictures):
             return dict(
                 models=models, model=app.model_key, shapes=list(gm.ASPECTS), screens=screens, tiers=gm.TIERS,
                 samplers=X().SAMPLERS, describers=describers, enhancers=enhancers,
-                upscaler=gm.UPSCALER.exists(), fixer=bool(D.text_reader(gm.ROOT) and gm.fixer_profile()),
+                upscaler=gm.UPSCALER.exists() or has_key,
+                upscalers=dict(local=gm.UPSCALER.exists(), cloud=has_key), fixer=bool(D.text_reader(gm.ROOT) and gm.fixer_profile()),
                 fixer_name=gm.PROFILES[gm.fixer_profile()]["name"] if gm.fixer_profile() else "",
                 text_check=bool(app.settings.get("text_check", True)), cloud_key=has_key,
                 wall=app.wall_server.port if app.wall_server else 0,
@@ -323,9 +325,15 @@ class Bridge(Pictures):
         if gone and not why:
             why = ("The video files aren't downloaded on the computer yet (" + V.DOWNLOAD_TEXT + "). Get them there: "
                    "Animate... under the picture, then Get the video files.")
-        return dict(ready=not why, why=why, supported=not V.unsupported(root), lengths=list(V.LENGTHS), length=V.DEFAULT_LENGTH,
-                    qualities=[dict(key=k, name=q["name"], note=q["note"]) for k, q in V.QUALITIES.items()],
-                    quality=V.DEFAULT_QUALITY, motion=V.DEFAULT_MOTION, license=V.LICENSE,
+        has_key = bool(C.find_key(self.app.settings))     # Google can make videos whatever this computer has
+        usable = [k for k in V.QUALITIES if (has_key if V.is_cloud(k) else not why)]
+        return dict(ready=bool(usable), why=why, supported=has_key or not V.unsupported(root),
+                    lengths=list(V.LENGTHS), length=V.DEFAULT_LENGTH,
+                    qualities=[dict(key=k, name=V.QUALITIES[k]["name"], note=V.QUALITIES[k]["note"],
+                                    cloud=V.is_cloud(k)) for k in usable],
+                    quality=V.DEFAULT_QUALITY if V.DEFAULT_QUALITY in usable or not usable else usable[0],
+                    motion=V.DEFAULT_MOTION, license=V.LICENSE,
+                    prices={n: f"${C.video_price(V.length_secs(n)):.2f}" for n in V.LENGTHS},
                     estimates={k: {n: V.estimate_text(self.app.settings, k, f, *V.size_for(832, 480))
                                    for n, f in V.LENGTHS.items()} for k in V.QUALITIES})
 
@@ -343,7 +351,16 @@ class Bridge(Pictures):
             why = V.problem(root, quality)
             if why:
                 raise ApiError(why)
-            if "memory" not in confirmed:
+            if V.is_cloud(quality):
+                if not C.find_key(app.settings):
+                    raise ApiError("Cloud videos need your Gemini API key. Add it in the window on the computer first.")
+                if "cost" not in confirmed:
+                    secs = V.length_secs(length)
+                    raise ApiError(f"This sends the picture and your motion text to Google, and is billed to your Gemini "
+                                   f"API key: about ${C.video_price(secs):.2f} for {secs} seconds. Videos from Google "
+                                   "carry its invisible SynthID watermark. Go ahead?", 409, confirm="cost")
+                app.settings["cloud_video_ok"] = True
+            elif "memory" not in confirmed:
                 warn = V.memory_warning(root)
                 if warn:
                     raise ApiError(warn + ". Try anyway?", 409, confirm="memory")
@@ -491,9 +508,9 @@ class Bridge(Pictures):
             if p.get("cloud"):
                 if not C.find_key(app.settings):
                     raise ApiError("Nano Banana needs your Gemini API key. Add it in the window on the computer first.")
-                if mask:
-                    raise ApiError("Nano Banana can't use a painted area. Clear the painted area, or choose a model "
-                                   "that runs on the computer.")
+                if mask and not p.get("cloud_paint"):
+                    raise ApiError("Nano Banana 2.1 can't use a painted area. Choose Nano Banana 3 or a model that "
+                                   "runs on the computer, or clear the painted area.")
             else:
                 if editing and not mask and not p["edit"]:
                     raise ApiError((p.get("no_edit") or f"{p['name']} can't follow edit instructions.") +
@@ -535,9 +552,10 @@ class Bridge(Pictures):
                          f"phone: {short}" + (f" ({i + 1} of {count})" if count > 1 else ""))
                 spec = X().base_spec(app, key, prompt, w, h, screen=screen, shape=shape, tier=tier, label=label,
                                      seed=seed if not isinstance(seed, int) else seed + i)
+                see = bool(params.get("see_through") and p.get("see_through") and not mask)
                 spec.update(editing=editing, edit_src=str(src) if editing else None, refs=[str(r) for r in refs],
-                            mask=str(mask) if mask else None, adv=adv, phone=True,
-                            text_check=bool(params.get("text_check", True)) and
+                            mask=str(mask) if mask else None, adv=adv, phone=True, see_through=see,
+                            text_check=bool(params.get("text_check", True)) and not see and
                             (bool(D.quoted_text(prompt)) or (editing and not mask)))
                 if screen:
                     up = bool(params.get("screen_upscale", True))
@@ -818,15 +836,29 @@ class Bridge(Pictures):
         elif kind == "upscale":
             src = self.need(params.get("name", ""))
             factor = 4 if params.get("factor") == 4 else 2
-            if not gm.UPSCALER.exists():
-                raise ApiError("The AI upscaler isn't downloaded on the computer.")
-            with Image.open(src) as im:
-                big = im.width * factor * im.height * factor
-            if big > 200e6:
-                raise ApiError(f"A {factor}x copy would be {big / 1e6:.0f} megapixels, too big. Try 2x.")
-            gpu = True
-            work = lambda say: self.name_of(gm.upscale_picture(src, factor, say))  # noqa: E731
-            title = f"Making a {factor}x bigger copy"
+            gpu = params.get("using") != "cloud"
+            if gpu:
+                if not gm.UPSCALER.exists():
+                    raise ApiError("The AI upscaler isn't downloaded on the computer.")
+                with Image.open(src) as im:
+                    big = im.width * factor * im.height * factor
+                if big > 200e6:
+                    raise ApiError(f"A {factor}x copy would be {big / 1e6:.0f} megapixels, too big. Try 2x.")
+                work = lambda say: self.name_of(gm.upscale_picture(src, factor, say))  # noqa: E731
+            else:
+                key = self.call(lambda: C.find_key(self.app.settings))
+                if not key:
+                    raise ApiError("Upscaling with Google needs your Gemini API key (add it on the computer).")
+                try:
+                    price = N.upscale_price(src, factor)
+                except ValueError as e:
+                    raise ApiError(str(e)) from None
+                if "cost" not in (params.get("confirmed") or []):
+                    raise ApiError(f"This sends the picture to Google, and is billed to your Gemini API key: about "
+                                   f"${price:.2f}. Pictures from Google carry its invisible SynthID watermark. Go ahead?",
+                                   409, confirm="cost")
+                work = lambda say: self.name_of(N.upscale_picture(key, src, factor, say))  # noqa: E731
+            title = f"Making a {factor}x bigger copy" + ("" if gpu else " with Google")
         elif kind == "fixwords":
             src = self.need(params.get("name", ""))
             expected = [ln.strip() for ln in str(params.get("words", "")).splitlines() if ln.strip()][:20]

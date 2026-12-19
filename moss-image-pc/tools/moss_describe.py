@@ -17,6 +17,7 @@ from PIL import Image
 
 import moss_cloud as C
 import moss_platform as P
+import moss_refs as R
 
 CLOUD_MODEL = "gemini-3.5-flash-lite"      # Google's fast, low-cost multimodal text model
 CLOUD_PRICE = "about $0.001 per picture"
@@ -53,7 +54,7 @@ def clean(text):
 def small_copy(path, longest=1536):
     """A JPEG copy no larger than `longest` pixels, so big pictures (e.g. panoramas) stay quick to read."""
     with Image.open(path) as im:
-        im = im.convert("RGB")
+        im = R.flatten(im)
         im.thumbnail((longest, longest), Image.Resampling.LANCZOS)
         buf = io.BytesIO()
         im.save(buf, "JPEG", quality=92)
