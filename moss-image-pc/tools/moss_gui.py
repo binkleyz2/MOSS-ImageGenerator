@@ -40,7 +40,7 @@ import moss_extras as X
 import moss_google as N
 import moss_video as V
 
-__version__ = "2.2.0"
+__version__ = "2.3.0"
 FROZEN = getattr(sys, "frozen", False)          # True when running as the packaged .exe
 RESOURCES = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))   # bundled icon
 

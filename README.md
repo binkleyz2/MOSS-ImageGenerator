@@ -268,7 +268,7 @@ Each model takes a different number of pictures at once:
 
 MOSS and Z-Image Turbo can't use reference pictures (MOSS only pastes them together). **FLUX.2 Klein** is the quick one to try ideas with. Reference pictures also work in **Edit a picture**: the picture being edited is picture 1, so the references start at picture 2 (*"put the hat from picture 2 on the man"*). They can't be combined with a painted area.
 
-**Noct Q (adults only)** is an uncensored version of Qwen Image 2.1. It isn't downloaded unless you choose it, and it has limits the other models don't:
+**Noct Q (adults only, new in 2.3.0)** is an uncensored version of Qwen Image 2.1. It isn't downloaded unless you choose it, and it has limits the other models don't:
 - It makes new pictures only. It can't edit pictures, change painted areas or use reference pictures, so it can't be used on photos of real people.
 - It refuses prompts that mention anyone under 18.
 - Its pictures, and pictures or clips made from them, stay off the picture wall and can't be set as wallpaper. They do show in the Gallery, including on phones signed in to phone access.
