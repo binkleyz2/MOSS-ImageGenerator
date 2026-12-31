@@ -174,7 +174,8 @@ function updateMode() {
     : painted ? 'A red sports car' : 'Make it night, with the windows lit';
   let note = 'Choose the picture to change. With an instruction ("make it night"), the whole picture is redrawn; paint an area to change only that part and keep the rest exactly.';
   if (edit && m) {
-    if (!m.paint && painted) note = "Nano Banana 2.1 can't use a painted area: clear it, or pick Nano Banana 3 or a model that runs on the computer.";
+    if (m.adult) note = m.no_edit + ' Pick another model.';
+    else if (!m.paint && painted) note = "Nano Banana 2.1 can't use a painted area: clear it, or pick Nano Banana 3 or a model that runs on the computer.";
     else if (!m.cloud && !m.edit && !painted) note = (m.no_edit || `${m.name} can't follow edit instructions.`).replace('click Paint area... and paint', 'tap Paint area and paint');
     else if (painted) note = 'Only the painted area changes; the rest of the picture is kept exactly.';
   }

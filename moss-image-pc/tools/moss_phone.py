@@ -289,7 +289,8 @@ class Bridge(Pictures):
                     key=key, name=p["name"], note=p.get("note", ""), license=p.get("license", ""), cloud=cloud,
                     available=available, edit=can_take,
                     refs=(R.limits(p) or {}).get("max", 0) if can_take else 0,
-                    no_edit=p.get("no_edit") or "", paint=not cloud or bool(p.get("cloud_paint")),
+                    no_edit=p.get("no_edit") or "", paint=not p.get("adult") and (not cloud or bool(p.get("cloud_paint"))),
+                    adult=bool(p.get("adult")),
                     see_through=bool(p.get("see_through")), steps=p["steps"], cfg=p["cfg"],
                     sampler=p["sampler"] or "", adv=dict(steps=adv["steps"], cfg=adv["cfg"], negative=adv["negative"],
                                                          sampler=adv["sampler"])))
@@ -505,6 +506,9 @@ class Bridge(Pictures):
         specs = []
         for key in keys:
             p = gm.PROFILES[key]
+            why = gm.adult_problem(p, prompt_raw, editing, len(refs))
+            if why:
+                raise ApiError(why)
             if p.get("cloud"):
                 if not C.find_key(app.settings):
                     raise ApiError("Nano Banana needs your Gemini API key. Add it in the window on the computer first.")

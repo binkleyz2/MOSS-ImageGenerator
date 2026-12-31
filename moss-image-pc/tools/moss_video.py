@@ -359,7 +359,7 @@ def launch(app, spec, interactive=True):
     src_name = Path(spec["edit_src"]).name
     prof = profile(quality)
     settings = (f"{w}x{h}, seed {seed}, {frames} frames at {FPS} fps ({secs} s), steps {q['high']}+{q['steps']}, "
-                f"cfg {q['cfg']}, model {prof['name']}, animated from {src_name}")
+                f"cfg {q['cfg']}, model {prof['name']}, animated from {src_name}" + gm.X.adult_mark(spec))
     meta = dict(title="Video: " + gm.auto_title(spec["prompt"]), subject=f"Animated from {src_name}",
                 comment=spec["prompt"], authors=spec["authors"], copyright=spec["copyright"], tags=spec["tags"],
                 software=gm.SOFTWARE, date_taken=when.strftime("%Y:%m:%d %H:%M:%S"), settings=settings)
@@ -441,7 +441,8 @@ def launch_cloud(app, spec, interactive=True):
     w, h, when, price = spec["w"], spec["h"], datetime.now(), C.video_price(secs)
     final = Path(spec["out_dir"]) / f"{CLOUD_PREFIX}_{when:%Y-%m-%d_%H-%M-%S}_{w}x{h}_{secs}s.mp4"
     src_name, prof = Path(spec["edit_src"]).name, profile(spec["quality"])
-    settings = f"{w}x{h}, {secs} s with sound, about ${price:.2f}, model {prof['name']}, animated from {src_name}"
+    settings = (f"{w}x{h}, {secs} s with sound, about ${price:.2f}, model {prof['name']}, animated from {src_name}"
+                + gm.X.adult_mark(spec))
     meta = dict(title="Video: " + gm.auto_title(spec["prompt"]), subject=f"Animated from {src_name}",
                 comment=spec["prompt"], authors=spec["authors"], copyright=spec["copyright"], tags=spec["tags"],
                 software=gm.SOFTWARE, date_taken=when.strftime("%Y:%m:%d %H:%M:%S"), settings=settings)

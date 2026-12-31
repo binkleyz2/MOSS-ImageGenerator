@@ -3,9 +3,11 @@ compare, gallery, paint-to-edit, MOSS layout boxes, advanced settings and phone 
 
 Every function takes the running Studio window (`app`) and uses its settings, models and job runner.
 """
+import functools
 import json
 import os
 import queue
+import re
 import sys
 import threading
 import time
@@ -339,6 +341,36 @@ def _wallpaper():
     return moss_wallpaper
 
 
+ADULT = re.compile(r"adults[- ]only", re.I)
+NO_WALLPAPER = "Pictures from an adults-only model can't be set as wallpaper."
+
+
+@functools.lru_cache(maxsize=20000)
+def _adult_details(path, _mtime):
+    try:
+        return bool(ADULT.search(M.read(path).get("settings", "")))
+    except Exception:
+        return False
+
+
+def adult_picture(path):
+    """Made by an adults-only model, or from such a picture (its details say so). These stay off the picture wall and
+    wallpapers."""
+    path = Path(path)
+    if path.name.startswith(tuple(p["prefix"] + "_" for p in G().PROFILES.values() if p.get("adult"))):
+        return True
+    try:
+        return _adult_details(str(path), path.stat().st_mtime_ns)
+    except OSError:
+        return False
+
+
+def adult_mark(spec):
+    """What to add to a new picture's details when it's made from an adults-only picture (see adult_picture)."""
+    made_from = [spec.get("edit_src")] + list(spec.get("refs") or [])
+    return ", made from an adults-only picture" if any(p and adult_picture(p) for p in made_from) else ""
+
+
 def screen_parts(path):
     """Per-screen files made with a screen picture: {screen short name: path}."""
     path = Path(path)
@@ -361,8 +393,10 @@ def backup_wallpaper(app):
 
 def apply_wallpaper(app, path, how, screen=None):
     """how: 'per-screen', 'span', 'all', or 'one' (with screen). Returns a short description."""
-    W = _wallpaper()
     path = Path(path).resolve()
+    if adult_picture(path):
+        raise RuntimeError(NO_WALLPAPER)
+    W = _wallpaper()
     backup_wallpaper(app)
     if how == "per-screen":
         parts = screen_parts(path)
@@ -464,7 +498,7 @@ def open_wotd(app):
     vary = tk.BooleanVar(value=cfg["vary"])
     ttk.Checkbutton(f, text="Vary each prompt with the local enhancer, so no two days look the same",
                     variable=vary).grid(row=3, column=1, columnspan=2, sticky="w", pady=(4, 0))
-    keys = [k for k in gm.PROFILES if not gm.PROFILES[k].get("cloud")]
+    keys = [k for k in gm.PROFILES if not gm.PROFILES[k].get("cloud") and not gm.PROFILES[k].get("adult")]
     ttk.Label(f, text="Model").grid(row=4, column=0, sticky="w", pady=(8, 0))
     model = ttk.Combobox(f, state="readonly", width=30, values=[gm.PROFILES[k]["name"] for k in keys])
     model.grid(row=4, column=1, columnspan=2, sticky="w", pady=(8, 0))
@@ -536,7 +570,8 @@ def run_wotd(app, on_done):
     app.settings["wotd_index"] = index + 1
     app.save_settings()
     prompt = lines[index]
-    model = cfg["model"] if cfg["model"] in gm.PROFILES else "flux2-klein-4b"
+    model = cfg["model"] if cfg["model"] in gm.PROFILES and not gm.PROFILES[cfg["model"]].get("adult") \
+        else "flux2-klein-4b"
     multi = len(app.screens) > 1 and cfg["how"] == "per-screen"
     if multi:
         shape = next((k for k in app.screen_opts if k.startswith("Screens: all")), "16:9 wide")
@@ -622,7 +657,9 @@ def compare_dialog(app):
         if usable and gm.refs_problem(p, len(refs)):
             usable, why = False, ("can't use reference pictures" if not R.limits(p) else
                                   f"takes up to {R.limits(p)['max']} reference pictures")
-        var = tk.BooleanVar(value=usable and not p.get("cloud"))
+        if usable and gm.adult_problem(p, base["prompt"]):
+            usable, why = False, "adults only: the prompt mentions someone under 18"
+        var = tk.BooleanVar(value=usable and not p.get("cloud") and not p.get("adult"))
         cb = ttk.Checkbutton(f, text=p["name"] + ("" if usable else f"  ({why})"), variable=var)
         cb.grid(row=len(picks) + 1, column=0, sticky="w", pady=(4, 0))
         if not usable:

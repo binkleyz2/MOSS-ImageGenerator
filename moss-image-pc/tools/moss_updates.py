@@ -45,6 +45,7 @@ MODEL_SOURCES = {
     "qwen-image-2.1/qwen_image_2.1_int8_convrot.safetensors": "Comfy-Org/Qwen-Image-2.1/resolve/main/diffusion_models/qwen_image_2.1_int8_convrot.safetensors",
     "qwen-image-2.1/qwen_image_2.1_vae_bf16.safetensors": "Comfy-Org/Qwen-Image-2.1/resolve/main/vae/qwen_image_2.1_vae_bf16.safetensors",
     "qwen-image-2.1/Qwen3VL-8B-Instruct-Q4_K_M.gguf": "Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/main/Qwen3VL-8B-Instruct-Q4_K_M.gguf",
+    "noct-q/NoctQ_V4_int8_convrot.safetensors": "Noctaluna/Noct-Q-Uncensored-Qwen-Image-2.1/resolve/main/NoctQ_V4_int8_convrot.safetensors",
     "qwen-image-2.1/mmproj-Qwen3VL-8B-Instruct-F16.gguf": "Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/main/mmproj-Qwen3VL-8B-Instruct-F16.gguf",
 }
 

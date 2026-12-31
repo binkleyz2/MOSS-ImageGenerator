@@ -19,6 +19,7 @@ MOSS Image Studio is a desktop app for the open [MOSS-Image](https://github.com/
   | **FLUX.3 Image Klein** (optional, 10.4 GB) | More detail, better edits, good text; best with full descriptions | about 14 s (5 MP in about 75 s) | Yes | FLUX Kommunity (non-commercial; small businesses under $5M revenue OK) |
   | **Z-Image Turbo** (optional, 6.9 GB with FLUX, 11 GB without) | Realistic photos, good English text, very fast | about 14 s (5 MP in about a minute) | Painted areas only\*\* | Apache-2.0 |
   | **Qwen Image 2.1** (optional, 14 GB) | Text in pictures, complex layouts | about 40 s | Yes\* | Qwen Research (non-commercial) |
+  | **Noct Q V4** (optional, 7.3 GB with Qwen Image, 13 GB without; **adults only**) | Uncensored: nudity and explicit scenes of adults | about 30 s | No: new pictures only | Qwen Research (non-commercial) |
   | **Nano Banana 3** (optional, Google cloud) | Google's newest: following detailed instructions, editing, painted areas, see-through backgrounds | about 11 s in our test | Yes | Google Gemini API terms; about $0.03-0.11 per picture |
   | **Nano Banana 2.1** (optional, Google cloud) | Following detailed instructions, editing | usually 10-40 s | Yes | Google Gemini API terms; about $0.03-0.11 per picture |
 
@@ -173,6 +174,7 @@ If the engines came from another computer (for example a copied folder), the app
    - FLUX.3 Image Klein (10.4 GB);
    - Z-Image Turbo (6.9 GB; it shares one file with FLUX.2 Klein, so 11 GB if you don't have FLUX);
    - Qwen Image 2.1 (14 GB);
+   - Noct Q V4, uncensored, adults only (7.3 GB; it shares files with Qwen Image 2.1);
    - the AI upscaler, Real-ESRGAN (67 MB).
 
    Each download is checked against Hugging Face's published size and checksum.
@@ -265,6 +267,11 @@ Each model takes a different number of pictures at once:
 | Nano Banana 2.1 | 6 | usually 10-40 s |
 
 MOSS and Z-Image Turbo can't use reference pictures (MOSS only pastes them together). **FLUX.2 Klein** is the quick one to try ideas with. Reference pictures also work in **Edit a picture**: the picture being edited is picture 1, so the references start at picture 2 (*"put the hat from picture 2 on the man"*). They can't be combined with a painted area.
+
+**Noct Q (adults only)** is an uncensored version of Qwen Image 2.1. It isn't downloaded unless you choose it, and it has limits the other models don't:
+- It makes new pictures only. It can't edit pictures, change painted areas or use reference pictures, so it can't be used on photos of real people.
+- It refuses prompts that mention anyone under 18.
+- Its pictures, and pictures or clips made from them, stay off the picture wall and can't be set as wallpaper. They do show in the Gallery, including on phones signed in to phone access.
 
 **To improve a short prompt**, click **Improve** under the prompt box. Check the result, then click **Use**.
 
@@ -448,7 +455,7 @@ It makes one small picture through the app and writes `selftest-result.json`.
 | --- | --- |
 | `installer-moss-image.ps1` | Downloads and sets up the engine and MOSS-Image, and makes a test picture |
 | `install-mac.sh`, `download-models.sh` | The same for a Mac with Apple Silicon |
-| `download-models.ps1` | Downloads the optional models: MOSS editing add-on, FLUX.2 Klein, FLUX.3 Image Klein, Z-Image Turbo, Qwen Image 2.1, AI upscaler |
+| `download-models.ps1` | Downloads the optional models: MOSS editing add-on, FLUX.2 Klein, FLUX.3 Image Klein, Z-Image Turbo, Qwen Image 2.1, Noct Q V4, AI upscaler |
 | `moss-image-pc/tools/moss_gui.py` | MOSS Image Studio |
 | `moss-image-pc/tools/moss_describe.py` | Write a prompt from a picture: local (llama.cpp + Qwen vision) or Gemini |
 | `moss-image-pc/tools/moss_updates.py` | Checks and installs model and engine updates, verified, with undo |
@@ -509,6 +516,7 @@ The optional models belong to their makers:
   - Text encoder: [Qwen3-4B](https://huggingface.co/unsloth/Qwen3-4B-GGUF), the same file FLUX.2 Klein uses.
 - **[Qwen Image 2.1](https://huggingface.co/Qwen/Qwen-Image-2.1)** by the Qwen team (Qwen Research license: non-commercial use).
   - Files from [Comfy-Org/Qwen-Image-2.1](https://huggingface.co/Comfy-Org/Qwen-Image-2.1).
+  - [Noct Q V4](https://huggingface.co/Noctaluna/Noct-Q-Uncensored-Qwen-Image-2.1) by noctaluna is a modified version (same license).
   - Text encoder: [Qwen3-VL-8B](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF).
 
 **Animate a picture** uses **[Wan 2.2](https://github.com/Wan-Video/Wan2.2)** image-to-video (A14B) by the Wan team, Alibaba (Apache-2.0):

@@ -75,6 +75,8 @@ SOFTWARE = f"MOSS Image Studio {__version__} (stable-diffusion.cpp)"
 # "edit" adds what the model needs to change an existing picture (passed with -r).
 # "refs" lets it use reference pictures too (see moss_refs.limits); models without it can't.
 # step_secs: seconds per step for a ~1 MP picture on an RTX 4070 Ti SUPER (for time estimates).
+# "adult" marks an uncensored model: new pictures only (no edits, painted areas or reference pictures, so it can't be
+# used on photos of real people), adults only (see adult_problem), and kept off the picture wall and wallpapers.
 PROFILES = {
     "moss": dict(
         name="MOSS-Image SFT", prefix="moss", license="Apache-2.0",
@@ -127,6 +129,19 @@ PROFILES = {
         edit=dict(files={"--llm_vision": "qwen-image-2.1/mmproj-Qwen3VL-8B-Instruct-F16.gguf"},
                   need=[], prompt_suffix="", steps=40, cfg=6.0, extra_secs=10),
         refs=dict(max=3, each=1_050_000, total=3_150_000, power=1.6)),   # 3 pictures: about 5 min
+    "noct-q": dict(
+        name="Noct Q V4 (adults only)", prefix="noctq", license="Qwen Research (non-commercial)", adult=True,
+        files={"--diffusion-model": "noct-q/NoctQ_V4_int8_convrot.safetensors",
+               "--vae": "qwen-image-2.1/qwen_image_2.1_vae_bf16.safetensors",
+               "--llm": "qwen-image-2.1/Qwen3VL-8B-Instruct-Q4_K_M.gguf"},
+        steps=25, cfg=3.0, sampler="euler", align=32, step_secs=0.75, size_power=1.45, exact_tokens=False,
+        negative="artifacts, washed-out colors, low quality, low resolution, sloppy lines, blurry, indistinct, "
+                 "missing fingers, badly drawn hands, wrong number of fingers",
+        note="Uncensored Qwen Image 2.1: can draw nudity and explicit scenes of adults. New pictures only; they stay "
+             "off the picture wall and wallpapers. 25 steps.",
+        no_edit="Noct Q makes new pictures only: it can't edit pictures, change painted areas or use reference "
+                "pictures.",
+        edit=None),
     "nano-banana-3": dict(
         name=N.NAME, prefix="nanobanana3", cloud=True, cloud_model=C.NB3, cloud_paint=True, see_through=True,
         license="Google Gemini API terms",
@@ -350,6 +365,32 @@ def refs_problem(profile, count, editing=False, masked=False):
     if count > lim["max"] - (1 if editing else 0):
         return (f"{profile['name']} takes up to {lim['max']} pictures at once" +
                 (", counting the one being edited" if editing else "") + "; remove some.")
+    return None
+
+
+_YOUNG = re.compile(
+    r"\b(?:child(?:ren|like|ish|hood)?|kids?|kiddos?|minors?|under-?aged?|pre-?teens?|tweens?|teens?|teen-?aged?|teenagers?|"
+    r"toddlers?|bab(?:y|ies)|infants?|newborns?|adolescents?|adolescence|juveniles?|pre-?pubescent|pubescent|"
+    r"school-?(?:girl|boy|child|kid)s?|school-?children|"
+    r"(?:little|young) (?:girl|boy)s?|lolis?|lolitas?|lolicon|shotas?|shotacon|jailbait|"
+    r"(?:elementary|primary|middle|junior high|high)[ -]school(?:er|ers)?|kindergart(?:en|ner|ners|eners?))\b", re.I)
+_AGE = re.compile(r"\b(\d{1,2})[ -]*(?:years?[ -]*old|y/?o|yrs?[ -]*old|year[ -]olds?)\b|\bage[ds]?[ :]*(?:of )?(\d{1,2})\b", re.I)
+_AGE_WORDS = re.compile(
+    r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)"
+    r"[ -]years?[ -]olds?\b|\bage[ds]? (?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|"
+    r"fourteen|fifteen|sixteen|seventeen)\b", re.I)
+
+
+def adult_problem(profile, prompt="", editing=False, refs=0):
+    """Why an adults-only model can't do this, or None. Checked for every request, wherever it comes from."""
+    if not profile.get("adult"):
+        return None
+    if editing or refs:
+        return profile["no_edit"]
+    if (_YOUNG.search(prompt) or _AGE_WORDS.search(prompt)
+            or any(int(a or b) < 18 for a, b in _AGE.findall(prompt))):
+        return (f"{profile['name'].split(' (')[0]} is for pictures of adults only, and this prompt mentions someone "
+                "under 18. Change the prompt, or choose another model.")
     return None
 
 
@@ -1401,7 +1442,7 @@ class Studio:
             bits.append(f"{a['steps']} steps, guidance {a['cfg']}")
         if a["sampler"] and a["sampler"] != (p["sampler"] or ""):
             bits.append(f"sampler {a['sampler']}")
-        if a["negative"]:
+        if a["negative"] and a["negative"] != p.get("negative"):
             bits.append("negative prompt")
         if a["keep_breaks"]:
             bits.append("line breaks kept")
@@ -1439,8 +1480,8 @@ class Studio:
             return
         self.model_key = list(PROFILES)[chosen]
         self.refresh_model_list()
-        if self.mode.get() == "edit" and self.profile.get("cloud") is None and not self.profile["edit"]                 and not self.edit_mask:
-            self.status.configure(text=f"{self.profile['name']} changes painted areas only: use Paint area...")
+        if self.mode.get() == "edit":
+            self.note_edit_limits()
         if self.mode.get() == "edit" and self.edit_src:
             self.set_edit_src(self.edit_src)
         else:
@@ -1461,12 +1502,19 @@ class Studio:
             messagebox.showinfo("Edit a picture", f"{reason} Use {others} to edit with an instruction.")
         return False
 
+    def note_edit_limits(self):
+        """In Edit mode, say so when the chosen model can't follow instructions."""
+        if self.profile.get("adult"):
+            self.status.configure(text="Noct Q makes new pictures only. Choose another model to edit.")
+        elif not self.profile.get("cloud") and not self.profile["edit"] and not self.edit_mask:
+            self.status.configure(text=f"{self.profile['name']} changes painted areas only: use Paint area...")
+
     def on_mode_change(self):
         # Every model can change a painted area; models without instruction editing are stopped only when
         # there's nothing painted (see collect_spec).
         editing = self.mode.get() == "edit"
-        if editing and not self.profile.get("cloud") and not self.profile["edit"] and not self.edit_mask:
-            self.status.configure(text=f"{self.profile['name']} changes painted areas only: use Paint area...")
+        if editing:
+            self.note_edit_limits()
         self.go_btn.configure(text="Edit picture" if editing else "Make picture")
         if editing:
             self.edit_row.pack(side="top", fill="x", pady=(6, 0))
@@ -1908,7 +1956,7 @@ class Studio:
         p = PROFILES[key]
         saved = self.settings.get("advanced", {}).get(key, {})
         return dict(steps=saved.get("steps") or p["steps"], cfg=saved.get("cfg") or p["cfg"],
-                    negative=saved.get("negative", ""), sampler=saved.get("sampler") or p["sampler"] or "",
+                    negative=saved.get("negative", p.get("negative", "")), sampler=saved.get("sampler") or p["sampler"] or "",
                     keep_breaks=saved.get("keep_breaks", False), lora=saved.get("lora", ""),
                     lora_weight=saved.get("lora_weight", 0.8))
 
@@ -1929,6 +1977,9 @@ class Studio:
         refs = [str(p) for p in self.refs]
         if refs and self.refs_problem():
             return problem("Reference pictures", self.refs_problem())
+        why = adult_problem(self.profile, self.prompt.get("1.0", "end"), editing, len(refs))
+        if why:
+            return problem(self.profile["name"], why)
         if not quiet and not self.check_install(edit=(editing and not mask) or bool(refs)):
             return None
         adv = self.advanced_for()
@@ -2003,7 +2054,8 @@ class Studio:
         gone = [Path(r).name for r in refs if not Path(r).exists()]
         if gone:
             return self.launch_failed(spec, "A reference picture is gone: " + ", ".join(gone), interactive)
-        bad = refs_problem(profile, len(refs), spec["editing"], bool(spec["mask"]))
+        bad = (adult_problem(profile, spec["prompt"], spec["editing"] or bool(spec["mask"]), len(refs))
+               or refs_problem(profile, len(refs), spec["editing"], bool(spec["mask"])))
         if bad:
             return self.launch_failed(spec, bad, interactive)
         if profile.get("cloud"):
@@ -2048,6 +2100,7 @@ class Studio:
         ref_names = [Path(r).name for r in refs]
         if refs:
             settings += ", reference pictures: " + ", ".join(ref_names)
+        settings += X.adult_mark(spec)
         if spec.get("text_tries"):
             settings += f", text check try {len(spec['text_tries']) + 1} of {TEXT_TRIES}"
         meta = dict(title=("Edit: " if editing else "") + auto_title(prompt),
@@ -2280,6 +2333,7 @@ class Studio:
                 settings += ", see-through background" if clear else ", see-through asked for but Google made it solid"
             if job.get("refs"):
                 settings += ", reference pictures: " + ", ".join(job["refs"])
+            settings += X.adult_mark(job.get("spec") or {})
             job["meta"]["settings"] = settings
             self.events.put(("saving", job))
             files = finish_files(job, say)

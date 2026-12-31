@@ -1,6 +1,8 @@
 """The picture wall: a website with everything in the gallery as one continuous wall of pictures, and a page for each
 picture with its prompt. It's always on while the app is open, on port 19123.
 
+Pictures from an adults-only model, and pictures made from those, are left out.
+
 It only shows pictures. It has none of phone access's tools, so nothing can be made, changed or deleted through it.
 
 Who can see it:
@@ -17,7 +19,7 @@ from html import escape
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 import moss_remote as R
-from moss_phone import UPLOADS, Pictures, clamp
+from moss_phone import UPLOADS, X, Pictures, clamp
 
 PORT = 19123
 STATIC = {"/wall.js": "wall.js", "/wall.css": "wall.css", "/style.css": "style.css", "/icon-192.png": "icon-192.png",
@@ -40,6 +42,13 @@ CLOSED = ("The picture wall can only be opened on the computer itself right now,
 
 
 class Wall(Pictures):
+    def resolve(self, name):
+        path = super().resolve(name)
+        return None if path and X().adult_picture(path) else path
+
+    def search(self, q="", where=""):
+        return [it for it in super().search(q, where) if not X().adult_picture(it["path"])]
+
     def pictures(self, q="", where="", order="new", seed="", after="", after_time=0, limit=80):
         """Part of the wall: the pictures that come after the one named (and dated) by after and after_time. Going
         by a picture, not a page number, means new and deleted pictures don't cause repeats or gaps."""
